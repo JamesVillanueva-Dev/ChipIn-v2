@@ -65,9 +65,28 @@ function makeGame({ name, buyIn, names, bankerName, started, date, chips, mix })
 
 /* Chip drafts: what the chip editor works on. Values are typed in dollars, counts may be strings from inputs. */
 const chipDraft = chips => chips.map(c => ({ ...c, dollars: (c.value / 100).toFixed(2) }));
-const chipValue = c => Math.round(parseFloat(c.dollars) * 100) || 0;
+const cents = dollars => Math.round(parseFloat(dollars) * 100) || 0;
+const chipValue = c => cents(c.dollars);
 const mixWorth = d => d.chips.reduce((sum, c) => sum + (parseInt(d.mix[c.id]) || 0) * chipValue(c), 0);
 const sameMix = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].every(k => (parseInt(a[k]) || 0) === (parseInt(b[k]) || 0));
+/* The usual chips for a buy-in. Preset amounts have their own mix. Any other amount gets the biggest preset
+   mix that fits, then the rest in the biggest chips that fit (so $15 is the $10 mix plus one more black). */
+function usualMix(d, amount) {
+  if (MIXES[amount]) return { ...MIXES[amount] };
+  const base = Object.keys(MIXES).map(Number).filter(v => v < amount && mixWorth({ chips: d.chips, mix: MIXES[v] }) <= amount).pop();
+  const mix = base ? { ...MIXES[base] } : {};
+  let rest = amount - mixWorth({ chips: d.chips, mix });
+  d.chips.map(c => [c.id, chipValue(c)]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).forEach(([id, v]) => {
+    const n = Math.floor(rest / v);
+    if (n > 0) { mix[id] = (mix[id] || 0) + n; rest -= n * v; }
+  });
+  return mix;
+}
+// Changing the buy-in: if the chip counts are still the usual mix, switch to the usual mix for the new amount. Custom counts stay.
+function setBuyIn(d, amount) {
+  if (sameMix(d.mix, usualMix(d, +d.buyIn))) d.mix = usualMix(d, amount);
+  d.buyIn = amount;
+}
 function readChips(d) {
   const chips = d.chips.map(c => ({ id: c.id, name: clean(c.name) || 'Chip', color: c.color, value: chipValue(c) }));
   if (chips.some(c => !(c.value > 0))) return { err: 'Every chip needs a value over $0.' };
@@ -91,7 +110,7 @@ function load() {
   const open = saved && games[saved.open] ? saved.open : null;
   S = {
     games, gi: open ?? 0, screen: open === null ? 'home' : screenFor(games[open]),
-    sheet: null, draft: null, q: '', err: '', toast: null, rebuy: null, count: null, payId: null, playerId: null, lastRebuy: null
+    sheet: null, draft: null, q: '', err: '', toast: null, rebuy: null, count: null, payId: null, playerId: null, lastRebuy: null, focus: null, nameErr: ''
   };
 }
 function save() {
@@ -142,12 +161,16 @@ function setupScreen() {
       <form id="setup" class="form" data-submit="startgame">
         <label class="field">Game name <input id="g-name" data-bind="draft.name" value="${d.name}" required></label>
         <label class="field">Buy-in
-          <select id="g-buyin" data-act="buyin">${[500, 1000, 2000].map(v => `<option value="${v}" ${+d.buyIn === v ? 'selected' : ''}>${short(v)}</option>`).join('')}</select>
+          <select id="g-buyin" data-act="buyin">${Object.keys(MIXES).map(Number).map(v => `<option value="${v}" ${!d.custom && +d.buyIn === v ? 'selected' : ''}>${short(v)}</option>`).join('')}<option value="other" ${d.custom ? 'selected' : ''}>Other</option></select>
         </label>
+        ${d.custom ? `<label class="field attached">Buy-in amount ($)
+          <input id="g-custom" inputmode="decimal" value="${d.customText}" data-act="custombuyin" placeholder="25.00" autocomplete="off">
+        </label>` : ''}
         <fieldset class="field"><legend>Chips</legend>${chipEditor(d)}</fieldset>
         <fieldset class="field"><legend>Players</legend>
           <ul class="list" style="margin:0 0 8px">${names}</ul>
-          <div class="addrow"><input id="g-player" placeholder="Name" aria-label="New player name"><button type="button" class="secondary sm" data-do="addname">Add</button></div>
+          <div class="addrow"><input id="g-player" placeholder="Name" aria-label="New player name" aria-describedby="g-player-err"${S.nameErr ? ' aria-invalid="true"' : ''}><button type="button" class="add" data-do="addname" aria-label="Add player">${icon('plus', 16)}Add</button></div>
+          <p class="err" id="g-player-err" role="alert">${S.nameErr}</p>
         </fieldset>
         <label class="field">Banker (holds the money)
           <select id="g-banker" data-bind="draft.banker">${d.names.map(n => `<option ${d.banker === n ? 'selected' : ''}>${n}</option>`).join('') || '<option value="">Add players first</option>'}</select>
@@ -306,6 +329,7 @@ const countBody = (g, p, sel) => `<ul class="list">${g.chips.map(c => stepRow(c,
 // Live check under the chip editor: do the buy-in chips add up to the buy-in?
 function mixSum(d) {
   const total = mixWorth(d), buyIn = +d.buyIn;
+  if (!(buyIn > 0)) return '<span class="sum-off">Put in a buy-in amount above $0.</span>';
   return total === buyIn
     ? `<span class="sum-ok">${icon('tick', 14)}A ${short(buyIn)} buy-in gets ${money(total)} in chips</span>`
     : `<span class="sum-off">Buy-in chips add up to ${money(total)}. They need to make ${money(buyIn)}.</span>`;
@@ -444,7 +468,9 @@ const SHEETS = {
 
 /* ---------- render ---------- */
 function render() {
-  const focused = document.activeElement && document.activeElement.id;
+  // Keep focus where it was, unless an action asked to focus a new field (S.focus), which then gets its text selected.
+  const fresh = S.focus, focused = fresh || (document.activeElement && document.activeElement.id);
+  S.focus = null;
   // The screen scrolls, so keep the scroll spot when only part of it changes.
   const mainTop = S.screen === lastScreen ? app.querySelector('.screen > main')?.scrollTop : 0;
   const sheetTop = S.sheet && S.sheet === lastSheet ? app.querySelector('.sheet')?.scrollTop : 0;
@@ -464,30 +490,40 @@ function render() {
   // Match the phone's status bar to the screen (Venmo blue on the Venmo screen).
   document.querySelector('meta[name="theme-color"]').content = S.screen === 'venmo' ? '#2470B0' : '#121212';
   const el = focused && document.getElementById(focused);
-  if (el) { el.focus(); try { el.setSelectionRange(el.value.length, el.value.length); } catch (e) {} }
+  if (el) { el.focus(); try { fresh ? el.select() : el.setSelectionRange(el.value.length, el.value.length); } catch (e) {} }
 }
 
 /* ---------- actions ---------- */
 function act(name, data) {
   const g = G();
   const who = id => player(g, id).name;
-  S.err = '';
+  S.err = ''; S.nameErr = '';
   switch (name) {
     // games
     case 'home': S.screen = 'home'; S.sheet = null; break;
     case 'open': S.gi = +data.i; S.screen = screenFor(G()); break;
     case 'newgame':
-      S.draft = { name: `Game ${S.games.length + 1}`, buyIn: 1000, names: [], banker: '', chips: chipDraft(DEFAULT_CHIPS), mix: { ...MIXES[1000] } };
+      S.draft = { name: `Game ${S.games.length + 1}`, buyIn: 1000, custom: false, customText: '', names: [], banker: '', chips: chipDraft(DEFAULT_CHIPS), mix: { ...MIXES[1000] } };
       S.screen = 'setup'; break;
     case 'buyin': {
-      // If the chip counts are still the usual mix, switch to the usual mix for the new buy-in. Custom counts stay.
       const d = S.draft;
-      if (sameMix(d.mix, MIXES[d.buyIn] || {})) d.mix = { ...MIXES[data.value] };
-      d.buyIn = +data.value; break;
+      if (data.value === 'other') {
+        // Start from the amount that was picked, selected so typing replaces it.
+        d.custom = true; d.customText = String(d.buyIn / 100); S.focus = 'g-custom'; break;
+      }
+      d.custom = false; setBuyIn(d, +data.value); break;
+    }
+    case 'custombuyin': {
+      const d = S.draft;
+      d.customText = data.value.replace(/[^\d.]/g, '');   // dollars only, like 12.50
+      setBuyIn(d, cents(d.customText)); break;
     }
     case 'addname': {
+      // Add stays enabled; an empty name gets an error under the field, and focus goes back to it.
+      // The field is empty after every re-render, so a good add leaves it ready (and focused) for the next name.
       const input = document.getElementById('g-player'), n = clean(input.value);
-      if (!n) break;
+      S.focus = 'g-player';
+      if (!n) { S.nameErr = 'Enter a name'; break; }
       if (S.draft.names.includes(n)) { S.err = `${n}'s already in.`; break; }
       S.draft.names.push(n); if (!S.draft.banker) S.draft.banker = n; break;
     }
@@ -499,6 +535,7 @@ function act(name, data) {
     case 'startgame': {
       const d = S.draft;
       if (d.names.length < 2) { S.err = 'You need at least 2 players.'; break; }
+      if (!(+d.buyIn > 0)) { S.err = 'Put in a buy-in amount above $0.'; break; }
       const { chips, mix, err } = readChips(d);
       if (err) { S.err = err; break; }
       S.games.push(makeGame({ name: clean(d.name) || 'New game', buyIn: +d.buyIn, names: d.names, bankerName: d.banker, chips, mix,
@@ -617,6 +654,9 @@ app.addEventListener('click', e => {
 app.addEventListener('submit', e => { e.preventDefault(); act(e.target.dataset.submit, {}); });
 app.addEventListener('input', e => {
   const t = e.target;
+  if (t.id === 'g-player' && S.nameErr) {   // typing clears "Enter a name" right away, without a re-render
+    S.nameErr = ''; document.getElementById('g-player-err').textContent = ''; t.removeAttribute('aria-invalid');
+  }
   if (t.dataset.act) return act(t.dataset.act, { value: t.value });
   const path = t.dataset.bind;
   if (!path) return;
@@ -627,7 +667,8 @@ app.addEventListener('input', e => {
 });
 app.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.id === 'g-player') { e.preventDefault(); act('addname', {}); }
-  if (e.key === 'Enter' && e.target.closest('#setup .editrow')) e.preventDefault();   // Enter in a chip field shouldn't start the game
+  // Enter in a chip field or the buy-in amount shouldn't start the game
+  if (e.key === 'Enter' && (e.target.closest('#setup .editrow') || e.target.id === 'g-custom')) e.preventDefault();
   if (e.key === 'Escape' && S.sheet) act('close', {});
 });
 // An empty touch listener turns on :active press styles in iOS Safari.

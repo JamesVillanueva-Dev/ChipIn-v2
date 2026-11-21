@@ -10,6 +10,9 @@
   --bg: #121212; --surf: #2A2A2A; --deep: #0E0E0E; --line: #2F2F2F;
   --fg: #FFFFFF; --muted: rgba(255,255,255,.64); --faint: rgba(255,255,255,.4);
   --red: #DC2F3C; --redbg: #2A1517; --teal: #2EC4B6; --tealbg: #132624;
+  /* teal-tint buttons (Count, Add): a little lighter on hover, a little darker pressed; --teal text stays 4.5:1+ on all three */
+  --tealbg-hover: color-mix(in srgb, var(--teal) 10%, var(--tealbg));
+  --tealbg-press: color-mix(in srgb, var(--bg) 50%, var(--tealbg));
   --red-text: #F7636D;   /* 4.7:1 or better on every background here; --red itself is only 3.1:1 on the sheets */
   --field: #767676;      /* input borders: 3:1 or better against the screen and the sheets */
   --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
@@ -19,7 +22,7 @@
   --safe-b: env(safe-area-inset-bottom, 0px); --safe-l: env(safe-area-inset-left, 0px);
   --pad-b: max(24px, calc(var(--safe-b) + 8px));        /* space under the bottom button */
   --gutter: max(20px, calc((100% - 560px) / 2));        /* side padding; centers content on wide screens */
-  --editcols: 36px minmax(0, 1fr) 64px 62px 34px;
+  --editcols: 36px minmax(0, 1fr) 64px 64px 34px;   /* both number columns 64px, so "Per buy-in" fits right-aligned */
   color-scheme: dark;
 }
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -197,17 +200,32 @@ h3 { font-size: 16px; margin-top: 8px; }
 
 /* forms */
 .form { display: flex; flex-direction: column; gap: 20px; }
+.form > .attached { margin-top: -12px; }   /* sits right under the field it belongs to (the custom buy-in amount) */
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
 .field > legend { margin-bottom: 6px; }   /* same 6px label-to-content gap as the labeled inputs */
 .field .list { color: var(--fg); }        /* player names are content, not label text */
 input:not([type="color"]), select { width: 100%; background: var(--deep); border: 1px solid var(--field); border-radius: var(--r-sm); padding: 11px 12px; color: var(--fg); font-size: 15px; }
+/* Dropdowns draw their own arrow: the built-in one ignores padding and sits against the border (Safari, Chrome on Mac).
+   Same chevron and inset as the text, 12px in from the edge. */
+select {
+  -webkit-appearance: none; appearance: none; padding-right: 40px; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-opacity='.64' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center; background-size: 18px;
+}
 input[type="color"] { width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: none; flex: none; }
-.addrow { display: flex; gap: 8px; }
+.addrow { display: flex; gap: 8px; align-items: stretch; }   /* stretch: the button is exactly as tall as the field */
 .addrow button { flex: none; width: auto; padding-inline: 18px; }
+/* Add (player): an action, so it gets the Count button's teal tint, not gray. Same corners as the field beside it. */
+.add { display: flex; align-items: center; gap: 6px; border-radius: var(--r-sm); background: var(--tealbg); color: var(--teal); font-size: 15px; font-weight: 600; }
+@media (hover: hover) { .add:hover { background: var(--tealbg-hover); } }
+.add:active { background: var(--tealbg-press); }
 .editrow { display: grid; grid-template-columns: var(--editcols); gap: 8px; align-items: center; }
 .editrow input { padding: 9px 8px; font-size: 14px; }
 /* numbers right-aligned so values line up by the decimal; headers sit over the numbers (8px padding + 1px border) */
 .editrow input[inputmode="decimal"], .editrow input[type="number"] { text-align: right; font-variant-numeric: tabular-nums; }
+/* No spin arrows on the Per buy-in counts: Chrome keeps room for them, which pushed the numbers off the right edge */
+.editrow input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.editrow input[type="number"]::-webkit-inner-spin-button, .editrow input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 .cols { display: grid; grid-template-columns: var(--editcols); gap: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; }
 .cols span:nth-child(2) { grid-column: 2; }
 .cols span:nth-child(3), .cols span:nth-child(4) { text-align: right; padding-right: 9px; }
