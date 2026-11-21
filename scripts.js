@@ -42,8 +42,11 @@ const pot = g => g.players.reduce((sum, p) => sum + paidIn(g, p.id), 0);
 const counted = g => g.players.reduce((sum, p) => sum + (g.counts[p.id] ? worth(g, g.counts[p.id]) : 0), 0);
 const allCounted = g => g.players.every(p => g.counts[p.id]);
 const player = (g, id) => g.players.find(p => p.id === id);
+const playing = g => g.players.filter(p => !p.left);   // still at the table (not removed mid-game)
 const banker = g => player(g, g.banker);
 const screenFor = g => ({ live: 'live', cashout: 'cashout', results: 'results', done: 'results' })[g.status];
+const clock = (d = new Date()) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+const since = ms => Date.now() - ms < 60000 ? 'just now' : 'at ' + clock(new Date(ms));
 
 function makePlayer(name, index, venmo = '') {
   return { id: newId(), name, init: initials(name), venmo, color: PLAYER_COLORS[index % PLAYER_COLORS.length] };
@@ -102,6 +105,13 @@ function toast(text, undo) {
   S.toast = { text, undo };
   toastTimer = setTimeout(() => { S.toast = null; render(); }, 6000);
 }
+function openPay(p) {
+  S.payId = p.id; S.draft = { venmo: p.venmo ? '@' + p.venmo : '' }; S.sheet = 'pay';
+}
+/* Removing a player mid-game = they cash out early. Their chips get counted and the banker pays them,
+   but they stay in the game's books: their buy-ins are still in the pot and their count still counts,
+   so the totals match at the end. Bringing them back clears that count. */
+function rejoin(g, p) { delete p.left; g.counts[p.id] = null; }
 
 /* ---------- screens ---------- */
 function homeScreen() {
@@ -150,8 +160,8 @@ function setupScreen() {
 }
 
 function liveScreen() {
-  const g = G();
-  const rows = g.players.map(p => {
+  const g = G(), active = playing(g), gone = g.players.filter(p => p.left);
+  const rows = active.map(p => {
     const tags = g.ledger[p.id].map(e => `<span class="tag">${e.type} ${short(e.amount)} ${g.chips.filter(c => e.chips[c.id]).map(c => chip(c, 'dot')).join('')}</span>`).join('');
     return `<li><button class="row ${S.lastRebuy === p.id ? 'hl' : ''}" data-do="player" data-id="${p.id}">
       ${avatar(p)}
@@ -159,6 +169,19 @@ function liveScreen() {
       <span class="amt">${money(paidIn(g, p.id))}</span>${icon('right', 16, 'rgba(255,255,255,.5)')}
     </button></li>`;
   }).join('');
+  const goneRows = gone.map(p => {
+    const out = worth(g, g.counts[p.id]);
+    const status = !out ? 'no chips left' : g.paid[p.id] ? `paid ${money(out)}` : `owed ${money(out)}`;
+    return `<li><button class="row gone" data-do="player" data-id="${p.id}">
+      ${avatar(p)}
+      <span class="grow"><strong>${p.name}</strong><small>Left at ${p.left} · ${status}</small></span>
+      <span class="amt">${money(paidIn(g, p.id))}</span>${icon('right', 16, 'rgba(255,255,255,.5)')}
+    </button></li>`;
+  }).join('');
+  const goneList = gone.length ? `<section aria-labelledby="gone-h">
+        <div class="label-row"><h2 class="label" id="gone-h">Left the game</h2><span>${gone.length}</span></div>
+        <ul class="list">${goneRows}</ul>
+      </section>` : '';
   return `<div class="screen">
     <main>
       <header class="top">
@@ -178,43 +201,48 @@ function liveScreen() {
         </div>
       </section>
       <section aria-labelledby="players-h">
-        <div class="label-row"><h2 class="label" id="players-h">Players</h2><span>${g.players.length}</span></div>
+        <div class="label-row"><h2 class="label" id="players-h">Players</h2><span>${active.length}</span></div>
         <ul class="list">${rows}</ul>
       </section>
+      ${goneList}
     </main>
     <footer><button class="primary" data-do="cashout">Cash out ${icon('arrow')}</button></footer>
   </div>`;
 }
 
 function cashScreen() {
-  const g = G(), c = counted(g), p = pot(g), diff = c - p, n = g.players.filter(pl => g.counts[pl.id]).length;
-  let banner;
-  if (!allCounted(g)) banner = `<div class="banner info">${icon('chip', 22)}<span><strong>Still counting</strong><small>Totals get checked once everyone's in.</small></span></div>`;
-  else if (diff === 0) banner = `<div class="banner good" role="status">${icon('check', 22, 'var(--teal)')}<span><strong>Totals match</strong><small>Everyone's chips add up to the pot.</small></span></div>`;
-  else banner = `<div class="banner bad" role="status">${icon('warn', 22, 'var(--red)')}<span><strong>Total is ${money(Math.abs(diff))} ${diff < 0 ? 'short' : 'over'}</strong><small>Someone's count is off. Tap a total to recount it.</small></span></div>`;
-  const rows = g.players.map(pl => `<li class="row">
-      ${avatar(pl)}<span class="grow"><strong>${pl.name}</strong></span>
-      <button class="box ${g.counts[pl.id] ? '' : 'empty'}" data-do="count" data-id="${pl.id}" aria-label="Count ${pl.name}'s chips">${g.counts[pl.id] ? money(worth(g, g.counts[pl.id])) : 'Count'}</button>
-    </li>`).join('');
-  const ready = allCounted(g) && diff === 0;
+  const g = G(), c = counted(g), p = pot(g), diff = c - p, all = g.players.length;
+  const done = g.players.filter(pl => g.counts[pl.id]), todo = g.players.filter(pl => !g.counts[pl.id]);
+  let state = '', note;
+  if (todo.length) note = `${done.length} of ${all} players counted · totals check once everyone's in`;
+  else if (diff === 0) { state = 'ok'; note = `${icon('tick', 14)}All ${all} players counted · totals match`; }
+  else { state = 'off'; note = `${icon('warn', 14)}${money(Math.abs(diff))} ${diff < 0 ? 'short' : 'over'} · tap an amount to recount`; }
+  const todoRows = todo.map(pl => `<li><button class="row" data-do="count" data-id="${pl.id}" aria-label="Count ${pl.name}'s chips">
+      ${avatar(pl)}<span class="grow"><strong>${pl.name}</strong><small>Not counted yet</small></span><span class="count">Count</span>
+    </button></li>`).join('');
+  const doneRows = done.map(pl => {
+    const value = money(worth(g, g.counts[pl.id])), at = g.countedAt && g.countedAt[pl.id];
+    const sub = pl.left ? `Left at ${pl.left}${g.paid[pl.id] ? ' · paid' : ''}` : at ? `Counted ${since(at)}` : 'Counted';
+    const inner = `${avatar(pl)}<span class="grow"><strong>${pl.name}</strong><small>${sub}</small></span><span class="amt">${value}</span>`;
+    // Someone who left and was already paid keeps their count; changing it now would throw off what they got.
+    return pl.left && g.paid[pl.id] ? `<li><div class="row">${inner}</div></li>`
+      : `<li><button class="row" data-do="count" data-id="${pl.id}" aria-label="Recount ${pl.name}'s chips, now ${value}">${inner}</button></li>`;
+  }).join('');
+  const ready = !todo.length && diff === 0;
+  const label = todo.length ? `Count ${todo.length} more to see results` : diff ? 'Totals need to match first' : 'See results';
   return `<div class="screen">
     <main>
       <header class="top"><button class="back" data-do="tolive">${icon('left')}Live game</button></header>
       <div><h1>Cash out</h1><p class="meta">Count everyone's chips by color</p></div>
-      <section class="card" aria-label="Totals">
-        <div class="split">
-          <div><p class="muted" style="font-size:13px">Counted so far</p><p class="amt" style="font-size:24px">${money(c)}</p></div>
-          <div style="text-align:right"><p class="muted" style="font-size:13px">In the pot</p><p class="amt" style="font-size:24px">${money(p)}</p></div>
-        </div>
+      <section class="tally ${state}" aria-label="Counted so far">
+        <p><strong>${money(c)}</strong> of ${money(p)} in the pot</p>
         <progress max="${p}" value="${Math.min(c, p)}" aria-label="Counted so far"></progress>
+        <p class="note" ${state ? 'role="status"' : ''}>${note}</p>
       </section>
-      ${banner}
-      <section aria-labelledby="counts-h">
-        <div class="label-row"><h2 class="label" id="counts-h">Final counts</h2><span>${n} of ${g.players.length} counted</span></div>
-        <ul class="list">${rows}</ul>
-      </section>
+      ${todo.length ? `<section aria-labelledby="todo-h"><h2 class="label label-row" id="todo-h">To count</h2><ul class="list inset">${todoRows}</ul></section>` : ''}
+      ${done.length ? `<section aria-labelledby="done-h"><h2 class="label label-row" id="done-h">Counted</h2><ul class="list inset">${doneRows}</ul></section>` : ''}
     </main>
-    <footer><button class="primary" data-do="results" ${ready ? '' : 'aria-disabled="true"'}>See results</button></footer>
+    <footer><button class="primary" data-do="results" ${ready ? '' : 'aria-disabled="true"'}>${label}</button></footer>
   </div>`;
 }
 
@@ -271,6 +299,9 @@ const stepRow = (c, n, action, highlight) => `<li class="crow ${highlight && n ?
       <output aria-label="${c.name} chips">${n}</output>
       <button data-do="${action}+" data-k="${c.id}" aria-label="One more ${c.name}">${icon('plus', 14)}</button>
     </span></li>`;
+// Shared by the Count sheet (cash out) and the Remove sheet (leaving mid-game).
+const countBody = (g, p, sel) => `<ul class="list">${g.chips.map(c => stepRow(c, sel[c.id] || 0, 'ct', false)).join('')}</ul>
+  <div class="split"><div><p>${p.name}'s total</p><p class="muted" style="font-size:13px">${chipCount(sel)}</p></div><p class="big">${money(worth(g, sel))}</p></div>`;
 
 // Live check under the chip editor: do the buy-in chips add up to the buy-in?
 function mixSum(d) {
@@ -313,13 +344,13 @@ const SHEETS = {
       </form>`;
   },
   rebuy() {
-    const g = G(), r = S.rebuy, p = r.pid && player(g, r.pid);
+    const g = G(), r = S.rebuy, p = r.pid && player(g, r.pid), active = playing(g);
     const amount = r.mode === 'standard' ? g.buyIn : worth(g, r.sel);
     let picker;
-    if (g.players.length <= 6) {
-      picker = `<div class="tiles" role="group" aria-label="Player">${g.players.map(pl => `<button class="tile" data-do="pick" data-id="${pl.id}" aria-pressed="${r.pid === pl.id}">${avatar(pl)}${pl.name}</button>`).join('')}</div>`;
+    if (active.length <= 6) {
+      picker = `<div class="tiles" role="group" aria-label="Player">${active.map(pl => `<button class="tile" data-do="pick" data-id="${pl.id}" aria-pressed="${r.pid === pl.id}">${avatar(pl)}${pl.name}</button>`).join('')}</div>`;
     } else {
-      const q = S.q.toLowerCase(), list = g.players.filter(pl => pl.name.toLowerCase().includes(q));
+      const q = S.q.toLowerCase(), list = active.filter(pl => pl.name.toLowerCase().includes(q));
       picker = `<input type="search" id="rb-search" placeholder="Find a player" aria-label="Find a player" value="${S.q}" data-bind="q" data-live>
         <ul class="list picklist" role="group" aria-label="Player">${list.map(pl => `<li><button class="row" data-do="pick" data-id="${pl.id}" aria-pressed="${r.pid === pl.id}">${avatar(pl)}<span class="grow"><strong>${pl.name}</strong></span></button></li>`).join('') || '<li class="muted">No one by that name.</li>'}</ul>`;
     }
@@ -337,12 +368,29 @@ const SHEETS = {
     return sheetHead('Add a rebuy', "Who's buying back in?") + picker + seg + body + button;
   },
   player() {
-    const g = G(), p = player(g, S.playerId);
+    const g = G(), p = player(g, S.playerId), out = p.left ? worth(g, g.counts[p.id]) : 0;
     const lines = g.ledger[p.id].map(e => `<div><dt>${e.type}</dt><dd><span class="tokens" style="margin:0;gap:6px;display:inline-flex">${g.chips.filter(c => e.chips[c.id]).map(c => chip(c, 'dot')).join('')}</span> <span class="amt">${money(e.amount)}</span></dd></div>`).join('');
-    const sub = [p.id === g.banker && 'Banker', p.venmo && '@' + p.venmo].filter(Boolean).join(' · ');
+    const sub = [p.id === g.banker && 'Banker', p.left && `Left at ${p.left}`, p.venmo && '@' + p.venmo].filter(Boolean).join(' · ');
+    let actions;
+    if (p.left) {
+      // Once they're paid, bringing them back would undo a payout that already happened.
+      actions = g.paid[p.id] ? `<p class="hint">Already paid. To play again, add them as a new player.</p>`
+        : (out ? `<button class="primary teal" data-do="pay" data-id="${p.id}">Pay ${p.name} ${money(out)}</button>` : '') +
+          `<button class="secondary" data-do="rejoin" data-id="${p.id}">Put ${p.name} back in the game</button>`;
+    } else {
+      actions = `<button class="primary" data-do="rebuyfor" data-id="${p.id}">Add a rebuy for ${p.name}</button>` +
+        (p.id === g.banker ? `<p class="hint">The banker holds the money, so they stay in until the end.</p>`
+          : `<button class="secondary" data-do="remove" data-id="${p.id}">Remove ${p.name} from the game</button>`);
+    }
     return sheetHead(p.name, sub) +
-      `<dl class="details">${lines}<div style="border-top:1px solid var(--line)"><dt><strong style="color:var(--fg)">Total in</strong></dt><dd class="amt">${money(paidIn(g, p.id))}</dd></div></dl>
-      <button class="primary" data-do="rebuyfor" data-id="${p.id}">Add a rebuy for ${p.name}</button>`;
+      `<dl class="details">${lines}<div style="border-top:1px solid var(--line)"><dt><strong style="color:var(--fg)">Total in</strong></dt><dd class="amt">${money(paidIn(g, p.id))}</dd></div>${p.left ? `<div><dt>Cashed out</dt><dd class="amt">${money(out)}</dd></div>` : ''}</dl>` +
+      actions;
+  },
+  remove() {
+    const g = G(), p = player(g, S.count.pid), value = worth(g, S.count.sel);
+    return sheetHead(`Remove ${p.name}`, 'Count their chips. They get paid what the chips are worth.') +
+      countBody(g, p, S.count.sel) +
+      `<button class="primary" data-do="removeplayer">${value ? `Remove ${p.name} and pay out ${money(value)}` : `Remove ${p.name}, nothing owed`}</button>`;
   },
   addplayer() {
     const g = G();
@@ -356,10 +404,8 @@ const SHEETS = {
   },
   count() {
     const g = G(), p = player(g, S.count.pid), sel = S.count.sel;
-    return sheetHead(`Count ${p.name}'s chips`) +
-      `<ul class="list">${g.chips.map(c => stepRow(c, sel[c.id] || 0, 'ct', false)).join('')}</ul>
-      <div class="split"><div><p>${p.name}'s total</p><p class="muted" style="font-size:13px">${chipCount(sel)}</p></div><p class="big">${money(worth(g, sel))}</p></div>
-      <button class="primary" data-do="savecount">Save ${money(worth(g, sel))} for ${p.name}</button>`;
+    return sheetHead(`Count ${p.name}'s chips`) + countBody(g, p, sel) +
+      `<button class="primary" data-do="savecount">Save ${money(worth(g, sel))} for ${p.name}</button>`;
   },
   pay() {
     const g = G(), p = player(g, S.payId), value = worth(g, g.counts[p.id]);
@@ -382,6 +428,7 @@ const SHEETS = {
       `<ol class="steps">
         <li><strong>Buy in.</strong> Everyone pays the banker the same amount and gets the same chips.</li>
         <li><strong>Rebuy if you run out.</strong> Log it here so the pot stays right.</li>
+        <li><strong>Leaving early?</strong> Tap your name and remove yourself. Count your chips and the banker pays you right away.</li>
         <li><strong>Count by color.</strong> At the end, put in how many of each chip you've got. ChipIn does the math.</li>
         <li><strong>Banker pays out.</strong> Everyone gets what their chips are worth. "Up" or "Down" is how you did vs. what you put in.</li>
       </ol>
@@ -454,10 +501,8 @@ function act(name, data) {
       if (d.names.length < 2) { S.err = 'You need at least 2 players.'; break; }
       const { chips, mix, err } = readChips(d);
       if (err) { S.err = err; break; }
-      const now = new Date();
       S.games.push(makeGame({ name: clean(d.name) || 'New game', buyIn: +d.buyIn, names: d.names, bankerName: d.banker, chips, mix,
-        started: now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase(),
-        date: now.toLocaleDateString([], { month: 'short', day: 'numeric' }) }));
+        started: clock(), date: new Date().toLocaleDateString([], { month: 'short', day: 'numeric' }) }));
       S.gi = S.games.length - 1; S.screen = 'live'; break;
     }
 
@@ -504,6 +549,23 @@ function act(name, data) {
       });
       break;
     }
+    case 'remove':
+      if (data.id === g.banker) break;   // the banker holds the money, so they can't leave
+      S.count = { pid: data.id, sel: {} }; S.sheet = 'remove'; break;
+    case 'removeplayer': {
+      const p = player(g, S.count.pid), value = worth(g, S.count.sel);
+      g.counts = g.counts || {};
+      g.counts[p.id] = S.count.sel; p.left = clock();
+      if (S.lastRebuy === p.id) S.lastRebuy = null;
+      toast(`${p.name} left with ${money(value)}`, () => rejoin(g, p));
+      if (value) openPay(p);   // they're leaving, so pay them now
+      else S.sheet = null;
+      break;
+    }
+    case 'rejoin': {
+      const p = player(g, data.id);
+      rejoin(g, p); S.sheet = null; toast(`${p.name} is back in the game`); break;
+    }
 
     // cash out
     case 'cashout':
@@ -516,20 +578,20 @@ function act(name, data) {
       const sel = S.count.sel;
       sel[data.k] = Math.max(0, (sel[data.k] || 0) + (name === 'ct+' ? 1 : -1)); break;
     }
-    case 'savecount': g.counts[S.count.pid] = S.count.sel; S.sheet = null; break;
+    case 'savecount':
+      g.counts[S.count.pid] = S.count.sel; S.sheet = null;
+      g.countedAt = g.countedAt || {}; g.countedAt[S.count.pid] = Date.now(); break;
     case 'results': g.status = 'results'; S.screen = 'results'; break;
 
     // results
-    case 'pay': {
-      const p = player(g, data.id);
-      S.payId = p.id; S.draft = { venmo: p.venmo ? '@' + p.venmo : '' }; S.sheet = 'pay'; break;
-    }
+    // (Players who leave mid-game get paid from the live screen, so these go back to the game's current screen.)
+    case 'pay': openPay(player(g, data.id)); break;
     case 'venmo': player(g, S.payId).venmo = handle(S.draft.venmo); S.sheet = null; S.screen = 'venmo'; break;
-    case 'vcancel': S.screen = 'results'; S.sheet = 'pay'; break;   // back where they left off, still unpaid
+    case 'vcancel': S.screen = screenFor(g); S.sheet = 'pay'; break;   // back where they left off, still unpaid
     case 'markpaid': case 'vpay': {
       const p = player(g, S.payId), id = p.id, value = worth(g, g.counts[id]);
       if (name === 'markpaid') p.venmo = handle(S.draft.venmo);
-      g.paid[id] = true; S.sheet = null; S.screen = 'results';
+      g.paid[id] = true; S.sheet = null; S.screen = screenFor(g);
       toast(`You paid ${p.name} ${money(value)}`, () => { delete g.paid[id]; });
       break;
     }
