@@ -6,6 +6,12 @@
    Corners come in three sizes: small for tags and inputs, medium for buttons and rows, large only for the pot card and sheets.
    Font weights: 400, 600 and 800 only. Chips and avatars share the dashed chip edge.
    The stand-in Venmo screen keeps its own look on purpose, since it stands in for another app. */
+
+/* Inter, bundled with the app so it works offline (Latin letters; license in fonts/OFL.txt) */
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/inter-400.woff2) format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/inter-600.woff2) format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 800; font-display: swap; src: url(fonts/inter-800.woff2) format("woff2"); }
+
 :root {
   --bg: #121212; --surf: #2A2A2A; --deep: #0E0E0E; --line: #2F2F2F;
   --fg: #FFFFFF; --muted: rgba(255,255,255,.64); --faint: rgba(255,255,255,.4);

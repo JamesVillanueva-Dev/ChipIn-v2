@@ -675,3 +675,16 @@ app.addEventListener('keydown', e => {
 document.addEventListener('touchstart', () => {}, { passive: true });
 
 load(); render();
+
+/* ---------- offline ----------
+   The service worker (sw.js) keeps a copy of the app on the device, so it opens with no internet.
+   Browsers only allow it on https (or localhost), not when index.html is opened straight from disk. */
+if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+  addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+// Once it's on the home screen, ask the browser to keep saved games even when the phone is low on space.
+// (Only then: in a plain browser tab, Firefox would pop up a permission prompt for this.)
+const installed = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+if (installed && navigator.storage && navigator.storage.persist) {
+  navigator.storage.persisted().then(yes => yes || navigator.storage.persist()).catch(() => {});
+}
