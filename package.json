@@ -1,0 +1,15 @@
+{
+  "name": "chipin",
+  "private": true,
+  "description": "Keeps track of the money at poker night.",
+  "type": "module",
+  "scripts": {
+    "serve": "node tests/server.js",
+    "test": "playwright test",
+    "test:ui": "playwright test --ui",
+    "test:report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1"
+  }
+}

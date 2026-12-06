@@ -665,7 +665,8 @@ app.addEventListener('input', e => {
   if ('live' in t.dataset) render();
   else if ('sum' in t.dataset) document.getElementById('mix-sum').innerHTML = mixSum(S.draft);   // no re-render, so typing isn't interrupted
 });
-app.addEventListener('keydown', e => {
+// On the whole page, not just #app: after a tap re-renders the screen, focus falls back to <body>, and Escape still has to work
+document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && e.target.id === 'g-player') { e.preventDefault(); act('addname', {}); }
   // Enter in a chip field or the buy-in amount shouldn't start the game
   if (e.key === 'Enter' && (e.target.closest('#setup .editrow') || e.target.id === 'g-custom')) e.preventDefault();

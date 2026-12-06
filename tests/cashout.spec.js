@@ -1,0 +1,161 @@
+// Cash out and results: counting everyone's chips, checking the totals, and the banker paying out.
+import { test, expect, startGame, sheet, toast, count, addChips, openPlayer } from './fixtures.js';
+
+const note = page => page.locator('.tally .note');
+const next = page => page.locator('footer .primary');
+const exactly = text => new RegExp(`^${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+const resultRow = (page, name) => page.locator('.screen li.row', { has: page.locator('strong', { hasText: exactly(name) }) });
+const settled = page => page.locator('section[aria-labelledby="pay-h"] .label-row span');
+
+test.beforeEach(async ({ page }) => {
+  await startGame(page);   // Ana (banker), Ben, Cy at $10: $30 in the pot
+  await page.getByRole('button', { name: 'Cash out' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Cash out');
+});
+
+// Ana ends with $10, Ben with $15, Cy with $5: $30, same as the pot
+async function countEveryone(page) {
+  await count(page, 'Ana', { Black: 2 });
+  await count(page, 'Ben', { Black: 3 });
+  await count(page, 'Cy', { Black: 1 });
+}
+
+test('results open only once every count adds up to the pot', async ({ page }) => {
+  await expect(note(page)).toHaveText("0 of 3 players counted · totals check once everyone's in");
+  await expect(next(page)).toHaveText('Count 3 more to see results');
+  await expect(next(page)).toHaveAttribute('aria-disabled', 'true');
+
+  await count(page, 'Ana', { Black: 2 });
+  await expect(note(page)).toHaveText("1 of 3 players counted · totals check once everyone's in");
+  await expect(page.getByRole('button', { name: "Recount Ana's chips, now $10.00" })).toContainText('Counted just now');
+
+  await count(page, 'Ben', { Black: 3 });
+  await count(page, 'Cy', { Black: 2 });   // miscounted: $35 counted, $30 in the pot
+  await expect(note(page)).toHaveText('$5.00 over · tap an amount to recount');
+  await expect(next(page)).toHaveText('Totals need to match first');
+  await next(page).click({ force: true });
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Cash out');
+
+  await page.getByRole('button', { name: "Recount Cy's chips, now $10.00" }).click();
+  await sheet(page).getByRole('button', { name: 'One less Black' }).click();
+  await sheet(page).getByRole('button', { name: 'Save $5.00 for Cy' }).click();
+  await expect(note(page)).toHaveText('All 3 players counted · totals match');
+  await next(page).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results');
+});
+
+test('counts that come up under the pot say how much is missing', async ({ page }) => {
+  for (const name of ['Ana', 'Ben', 'Cy']) await count(page, name, { Black: 1 });
+  await expect(note(page)).toHaveText('$15.00 short · tap an amount to recount');
+});
+
+test('the count sheet adds up chips by color', async ({ page }) => {
+  await page.getByRole('button', { name: "Count Ben's chips" }).click();
+  await addChips(page, { White: 3, Red: 2, Green: 1, Black: 1 });   // 30¢ + 50¢ + $1 + $5
+  await expect(sheet(page)).toContainText('7 chips');
+  await expect(sheet(page).locator('.big')).toHaveText('$6.80');
+  await expect(sheet(page).getByRole('button', { name: 'Save $6.80 for Ben' })).toBeVisible();
+});
+
+test('results show who’s up and down, and the banker pays out', async ({ page }) => {
+  await countEveryone(page);
+  await next(page).click();
+  await expect(page.locator('.banner')).toContainText('Everything adds up');
+  await expect(page.locator('.banner')).toContainText('$30.00 in · $30.00 out');
+  await expect(page.getByRole('heading', { name: 'Ana pays out' })).toBeVisible();
+  await expect(settled(page)).toHaveText('0 of 2 settled');
+  await expect(resultRow(page, 'Ben')).toContainText('Up $5.00');
+  await expect(resultRow(page, 'Ben').locator('.amt')).toHaveText('$15.00');
+  await expect(resultRow(page, 'Cy')).toContainText('Down $5.00');
+  await expect(resultRow(page, 'Cy').locator('.amt')).toHaveText('$5.00');
+  await expect(resultRow(page, 'Ana (you) keeps').locator('.amt')).toHaveText('$10.00');
+
+  await resultRow(page, 'Ben').getByRole('button', { name: 'Pay' }).click();
+  await expect(sheet(page).getByRole('heading', { name: 'Pay Ben' })).toBeVisible();
+  await expect(sheet(page).locator('.big')).toHaveText('$15.00');
+  await expect(sheet(page)).toContainText('Ana (you)');
+  await expect(sheet(page)).toContainText('ChipIn · Game 1');
+  await sheet(page).getByRole('button', { name: 'Mark as paid' }).click();
+  await expect(toast(page)).toContainText('You paid Ben $15.00');
+  await expect(resultRow(page, 'Ben').locator('.paid')).toHaveText('Paid');
+  await expect(settled(page)).toHaveText('1 of 2 settled');
+
+  await toast(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(resultRow(page, 'Ben').getByRole('button', { name: 'Pay' })).toBeVisible();
+  await expect(settled(page)).toHaveText('0 of 2 settled');
+});
+
+test('someone who broke even, and someone with nothing left to pay', async ({ page }) => {
+  await count(page, 'Ana', { Black: 4 });
+  await count(page, 'Ben', { Black: 2 });
+  await count(page, 'Cy', {});
+  await next(page).click();
+  await expect(resultRow(page, 'Ben')).toContainText('Even');
+  await expect(resultRow(page, 'Cy')).toContainText('Down $10.00');
+  await expect(resultRow(page, 'Cy')).toContainText('Nothing owed');
+  await expect(settled(page)).toHaveText('1 of 2 settled');
+});
+
+test('paying on Venmo (demo): Cancel leaves them unpaid, Pay marks them paid', async ({ page }) => {
+  const statusBar = page.locator('meta[name="theme-color"]');
+  await countEveryone(page);
+  await next(page).click();
+  await resultRow(page, 'Cy').getByRole('button', { name: 'Pay' }).click();
+  await page.locator('#pay-venmo').fill('@cy');
+  await sheet(page).getByRole('button', { name: 'Pay on Venmo' }).click();
+
+  await expect(page.getByText('Demo: no real money moves.')).toBeVisible();
+  await expect(page.getByText('Pay @cy')).toBeVisible();
+  await expect(statusBar).toHaveAttribute('content', '#2470B0');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results');
+  await expect(sheet(page).getByRole('heading', { name: 'Pay Cy' })).toBeVisible();   // back where they left off
+  await expect(page.locator('#pay-venmo')).toHaveValue('@cy');
+
+  await sheet(page).getByRole('button', { name: 'Pay on Venmo' }).click();
+  await page.getByRole('button', { name: 'Pay $5.00' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results');
+  await expect(resultRow(page, 'Cy').locator('.paid')).toHaveText('Paid');
+  await expect(statusBar).toHaveAttribute('content', '#121212');
+});
+
+test('Done finishes the game', async ({ page }) => {
+  await countEveryone(page);
+  await next(page).click();
+  await page.getByRole('button', { name: 'Done' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('ChipIn');
+  await expect(toast(page)).toContainText('Game 1 is done');
+  await expect(page.getByRole('button', { name: /Game 1/ })).toContainText('Finished · 3 players · $30.00 pot');
+  await page.getByRole('button', { name: /Game 1/ }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results');
+});
+
+test('going back to the live game keeps the counts', async ({ page }) => {
+  await count(page, 'Ana', { Black: 2 });
+  await page.getByRole('button', { name: 'Live game' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Game 1');
+  await page.getByRole('button', { name: 'Cash out' }).click();
+  await expect(note(page)).toHaveText("1 of 3 players counted · totals check once everyone's in");
+});
+
+test('someone who left mid-game is already counted, and stays paid', async ({ page }) => {
+  await page.getByRole('button', { name: 'Live game' }).click();
+  await openPlayer(page, 'Cy');
+  await sheet(page).getByRole('button', { name: 'Remove Cy from the game' }).click();
+  await addChips(page, { Black: 1 });
+  await sheet(page).getByRole('button', { name: 'Remove Cy and pay out $5.00' }).click();
+  await sheet(page).getByRole('button', { name: 'Mark as paid' }).click();
+
+  await page.getByRole('button', { name: 'Cash out' }).click();
+  await expect(note(page)).toHaveText("1 of 3 players counted · totals check once everyone's in");
+  const cy = page.locator('.screen .row', { hasText: 'Cy' });
+  await expect(cy).toContainText(/Left at .* · paid/);
+  await expect(page.getByRole('button', { name: /Recount Cy/ })).toHaveCount(0);   // paid, so the count is locked
+
+  await count(page, 'Ana', { Black: 2 });
+  await count(page, 'Ben', { Black: 3 });
+  await expect(note(page)).toHaveText('All 3 players counted · totals match');
+  await next(page).click();
+  await expect(resultRow(page, 'Cy').locator('.paid')).toHaveText('Paid');
+  await expect(settled(page)).toHaveText('1 of 2 settled');
+});
