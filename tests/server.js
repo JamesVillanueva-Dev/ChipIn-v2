@@ -12,6 +12,13 @@ const TYPES = {
   '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.txt': 'text/plain', '.json': 'application/json'
 };
 
+/**
+ * Starts serving a folder.
+ * @param {{root?: string, port?: number}} [options]  The folder (the app, if left out) and port (any free one, if left out)
+ * @returns {Promise<{url: string, hang: function(): void, close: function(): Promise<void>}>}
+ *   url: where it's served, ending in "/". hang(): from now on, take requests and never answer.
+ *   close(): stop, and cut off open connections, like the internet going away.
+ */
 export function startServer({ root = APP_DIR, port = 0 } = {}) {
   let hanging = false;
   const sockets = new Set();

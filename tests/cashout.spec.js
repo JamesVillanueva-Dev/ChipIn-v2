@@ -73,14 +73,49 @@ test('results show who’s up and down, and the banker pays out', async ({ page 
   await resultRow(page, 'Ben').getByRole('button', { name: 'Pay' }).click();
   await expect(sheet(page).getByRole('heading', { name: 'Pay Ben' })).toBeVisible();
   await expect(sheet(page).locator('.big')).toHaveText('$15.00');
-  await expect(sheet(page)).toContainText('Ana (you)');
-  await expect(sheet(page)).toContainText('ChipIn · Game 1');
+  await expect(sheet(page).locator('.primary')).toHaveText(['Mark as paid']);   // the banker pays however they like; this just records it
+  await expect(sheet(page).locator('input')).toHaveCount(0);
   await sheet(page).getByRole('button', { name: 'Mark as paid' }).click();
   await expect(toast(page)).toContainText('You paid Ben $15.00');
   await expect(resultRow(page, 'Ben').locator('.paid')).toHaveText('Paid');
   await expect(settled(page)).toHaveText('1 of 2 settled');
 
   await toast(page).getByRole('button', { name: 'Undo' }).click();
+  await expect(resultRow(page, 'Ben').getByRole('button', { name: 'Pay' })).toBeVisible();
+  await expect(settled(page)).toHaveText('0 of 2 settled');
+});
+
+test('a payment can be undone later, after confirming', async ({ page }) => {
+  await countEveryone(page);
+  await next(page).click();
+  await resultRow(page, 'Ben').getByRole('button', { name: 'Pay' }).click();
+  await sheet(page).getByRole('button', { name: 'Mark as paid' }).click();
+  await expect(settled(page)).toHaveText('1 of 2 settled');
+
+  const paid = resultRow(page, 'Ben').getByRole('button', { name: 'Paid: mark Ben as unpaid' });
+  await paid.click();
+  await expect(sheet(page).getByRole('heading', { name: 'Mark Ben as unpaid?' })).toBeVisible();
+  await expect(sheet(page)).toContainText("They'll show as owed $15.00 again");
+  await sheet(page).getByRole('button', { name: 'Keep as paid' }).click();   // changed their mind: nothing changes
+  await expect(sheet(page)).toBeHidden();
+  await expect(resultRow(page, 'Ben').locator('.paid')).toHaveText('Paid');
+  await expect(settled(page)).toHaveText('1 of 2 settled');
+
+  await paid.click();
+  await sheet(page).getByRole('button', { name: 'Mark as unpaid' }).click();
+  await expect(sheet(page)).toBeHidden();
+  await expect(toast(page)).toContainText('Ben is marked as unpaid');
+  await expect(resultRow(page, 'Ben').getByRole('button', { name: 'Pay' })).toBeVisible();
+  await expect(settled(page)).toHaveText('0 of 2 settled');
+
+  await toast(page).getByRole('button', { name: 'Undo' }).click();   // the message's Undo puts the payment back
+  await expect(resultRow(page, 'Ben').locator('.paid')).toHaveText('Paid');
+  await expect(settled(page)).toHaveText('1 of 2 settled');
+  await resultRow(page, 'Ben').getByRole('button', { name: 'Paid: mark Ben as unpaid' }).click();
+  await sheet(page).getByRole('button', { name: 'Mark as unpaid' }).click();
+  await expect(settled(page)).toHaveText('0 of 2 settled');
+
+  await page.reload();   // and it stays that way
   await expect(resultRow(page, 'Ben').getByRole('button', { name: 'Pay' })).toBeVisible();
   await expect(settled(page)).toHaveText('0 of 2 settled');
 });
@@ -94,29 +129,6 @@ test('someone who broke even, and someone with nothing left to pay', async ({ pa
   await expect(resultRow(page, 'Cy')).toContainText('Down $10.00');
   await expect(resultRow(page, 'Cy')).toContainText('Nothing owed');
   await expect(settled(page)).toHaveText('1 of 2 settled');
-});
-
-test('paying on Venmo (demo): Cancel leaves them unpaid, Pay marks them paid', async ({ page }) => {
-  const statusBar = page.locator('meta[name="theme-color"]');
-  await countEveryone(page);
-  await next(page).click();
-  await resultRow(page, 'Cy').getByRole('button', { name: 'Pay' }).click();
-  await page.locator('#pay-venmo').fill('@cy');
-  await sheet(page).getByRole('button', { name: 'Pay on Venmo' }).click();
-
-  await expect(page.getByText('Demo: no real money moves.')).toBeVisible();
-  await expect(page.getByText('Pay @cy')).toBeVisible();
-  await expect(statusBar).toHaveAttribute('content', '#2470B0');
-  await page.getByRole('button', { name: 'Cancel' }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results');
-  await expect(sheet(page).getByRole('heading', { name: 'Pay Cy' })).toBeVisible();   // back where they left off
-  await expect(page.locator('#pay-venmo')).toHaveValue('@cy');
-
-  await sheet(page).getByRole('button', { name: 'Pay on Venmo' }).click();
-  await page.getByRole('button', { name: 'Pay $5.00' }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results');
-  await expect(resultRow(page, 'Cy').locator('.paid')).toHaveText('Paid');
-  await expect(statusBar).toHaveAttribute('content', '#121212');
 });
 
 test('Done finishes the game', async ({ page }) => {

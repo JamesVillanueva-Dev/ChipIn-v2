@@ -1,36 +1,56 @@
-/* Layout: the app fills the window like a native app, on a phone, a computer, or added to the home screen.
+/* ChipIn styles
+
+   DESIGN RULES
+   Layout: the app fills the window like a native app, on a phone, a computer, or added to the home screen.
    On wide screens the content sits in a centered column.
    Color roles: red = main actions and errors, teal = good news and paying, gray = disabled.
    Red text uses the lighter --red-text so it stays readable (WCAG AA) on dark backgrounds.
    Money: totals and amount columns show cents ($10.00), right-aligned, tabular numerals. Inline labels may say "$10 buy-in".
    Corners come in three sizes: small for tags and inputs, medium for buttons and rows, large only for the pot card and sheets.
    Font weights: 400, 600 and 800 only. Chips and avatars share the dashed chip edge.
-   The stand-in Venmo screen keeps its own look on purpose, since it stands in for another app. */
+   Spacing: sections sit 28px apart; things that belong together sit 4 to 12px apart.
+
+   SECTIONS
+    1. Fonts                     7. Lists and rows            13. Forms
+    2. Design tokens             8. Live game                 14. Chip editor
+    3. Base                      9. Cash out and results      15. Toast
+    4. Screen layout            10. Sheets                    16. Touch screens
+    5. Buttons                  11. Pick one (radio buttons)  17. Very narrow phones
+    6. Chips and avatars        12. Inside sheets
+
+   Colors, corners and spacing come from the tokens in section 2: use those instead of new values. */
+
+/* ========== 1. Fonts ========== */
 
 /* Inter, bundled with the app so it works offline (Latin letters; license in fonts/OFL.txt) */
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 400; font-display: swap; src: url(fonts/inter-400.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 600; font-display: swap; src: url(fonts/inter-600.woff2) format("woff2"); }
 @font-face { font-family: "Inter"; font-style: normal; font-weight: 800; font-display: swap; src: url(fonts/inter-800.woff2) format("woff2"); }
 
+/* ========== 2. Design tokens ========== */
+
 :root {
+  /* Surfaces, from back to front: --deep (wells inside sheets), --bg (the screen), --surf (cards, sheets, rows) */
   --bg: #121212; --surf: #2A2A2A; --deep: #0E0E0E; --line: #2F2F2F;
   --fg: #FFFFFF; --muted: rgba(255,255,255,.64); --faint: rgba(255,255,255,.4);
   --red: #DC2F3C; --redbg: #2A1517; --teal: #2EC4B6; --tealbg: #132624;
-  /* teal-tint buttons (Count, Add): a little lighter on hover, a little darker pressed; --teal text stays 4.5:1+ on all three */
+  /* teal-tint buttons (Count, Add, Paid): a little lighter on hover, a little darker pressed; --teal text stays 4.5:1+ on all three */
   --tealbg-hover: color-mix(in srgb, var(--teal) 10%, var(--tealbg));
   --tealbg-press: color-mix(in srgb, var(--bg) 50%, var(--tealbg));
   --red-text: #F7636D;   /* 4.7:1 or better on every background here; --red itself is only 3.1:1 on the sheets */
   --field: #767676;      /* input borders: 3:1 or better against the screen and the sheets */
   --font: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --r-sm: 6px; --r-md: 10px; --r-lg: 20px;
+  --r-sm: 6px; --r-md: 10px; --r-lg: 20px;   /* corners: small, medium, large */
   /* Phone safe areas (notch, status bar, home indicator). All 0 on computers. */
   --safe-t: env(safe-area-inset-top, 0px); --safe-r: env(safe-area-inset-right, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px); --safe-l: env(safe-area-inset-left, 0px);
   --pad-b: max(24px, calc(var(--safe-b) + 8px));        /* space under the bottom button */
   --gutter: max(20px, calc((100% - 560px) / 2));        /* side padding; centers content on wide screens */
-  --editcols: 36px minmax(0, 1fr) 64px 64px 34px;   /* both number columns 64px, so "Per buy-in" fits right-aligned */
   color-scheme: dark;
 }
+
+/* ========== 3. Base ========== */
+
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; touch-action: manipulation; }
 html, body { height: 100%; overflow: hidden; overscroll-behavior: none; }
@@ -38,45 +58,56 @@ body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--fo
 h1, h2, h3, p, ul, ol, dl, dd, fieldset { margin: 0; padding: 0; }
 h2, h3, strong, b { font-weight: 600; }
 ul { list-style: none; }
-fieldset { border: 0; }
+fieldset { border: 0; min-width: 0; }   /* min-width: fieldsets otherwise refuse to shrink on narrow phones */
 legend { padding: 0; }
 button, input, select { font: inherit; color: inherit; }
 button {
   background: none; border: 0; padding: 0; cursor: pointer; text-align: left;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
-  transition: transform .1s ease-out, opacity .1s ease-out;
 }
-/* press feedback, so taps feel like a native app */
-button:active:not([aria-disabled="true"]) { transform: scale(.97); }
+/* press feedback, so taps feel like a native app (choice labels are radio buttons, see section 11) */
+button, .choices label { transition: transform .1s ease-out, opacity .1s ease-out; }
+button:active:not([aria-disabled="true"]), .choices label:active { transform: scale(.97); }
 @media (prefers-reduced-motion: reduce) {
-  button { transition: none; }
-  button:active:not([aria-disabled="true"]) { transform: none; opacity: .7; }
+  button, .choices label { transition: none; }
+  button:active:not([aria-disabled="true"]), .choices label:active { transform: none; opacity: .7; }
 }
 :focus-visible { outline: 2px solid #5B8CFF; outline-offset: 2px; }
+/* Read by screen readers, not shown */
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
+/* ========== 4. Screen layout ========== */
+
+/* Every screen: a scrolling <main>, and a <footer> with its main button pinned under it */
 .app { position: relative; height: 100vh; height: 100dvh; overflow: hidden; background: var(--bg); }
 .screen { display: flex; flex-direction: column; height: 100%; padding: var(--safe-t) var(--safe-r) 0 var(--safe-l); }
-/* Spacing: sections sit 28px apart; things that belong together sit 4 to 12px apart. */
 .screen > main { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 20px var(--gutter) 16px; display: flex; flex-direction: column; gap: 28px; }
 .screen > main > .top { margin-bottom: -12px; }       /* the title sits right under the nav */
 .screen > main > .link { margin-top: -16px; }         /* the payout link belongs to the list above */
 .screen > footer { padding: 12px var(--gutter) var(--pad-b); }
+
+/* The top bar: Back on the left, round icon buttons on the right */
 .top { display: flex; justify-content: space-between; align-items: center; }
-.top nav { display: flex; gap: 8px; }
+.top > :not(.back) { margin-left: auto; }   /* buttons other than Back sit on the right, even when there's no Back */
+.top .tools { display: flex; gap: 8px; }
 .back { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 15px; }
 .icon { width: 36px; height: 36px; border-radius: 50%; background: var(--surf); display: grid; place-items: center; }
-h1 { font-size: 32px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
-.meta { color: var(--muted); font-size: 14px; margin-top: 4px; }
-.muted { color: var(--muted); }
-.label { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-.label-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; font-size: 11px; color: var(--muted); }
-.card { background: var(--surf); border-radius: var(--r-lg); padding: 20px; }
-.potnum { font-size: 48px; font-weight: 800; letter-spacing: -.02em; line-height: 1; margin: 6px 0 20px; font-variant-numeric: tabular-nums; }
-.two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.split { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-.amt { font-weight: 600; font-variant-numeric: tabular-nums; }
 
-/* buttons */
+/* Text */
+h1 { font-size: 32px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
+.meta { color: var(--muted); font-size: 14px; margin-top: 4px; }   /* the line under a screen's title */
+.muted { color: var(--muted); }
+.label { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }   /* section headings */
+.label-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; font-size: 11px; color: var(--muted); }   /* a section heading with a count on the right */
+.sub { color: var(--muted); font-size: 13px; }   /* a smaller second line, like "3 chips" under a total */
+.amt { font-weight: 600; font-variant-numeric: tabular-nums; }   /* money amounts */
+
+/* Arrangements */
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }   /* two buttons side by side */
+.split { display: flex; justify-content: space-between; align-items: center; gap: 12px; }   /* a label on the left, a value on the right */
+
+/* ========== 5. Buttons ========== */
+
 .primary, .secondary, .outline {
   width: 100%; border-radius: var(--r-md); padding: 15px 16px; font-size: 16px; font-weight: 600;
   display: flex; justify-content: center; align-items: center; gap: 8px;
@@ -89,8 +120,13 @@ h1 { font-size: 32px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1
 .sm { padding: 11px 12px; font-size: 14px; }
 [aria-disabled="true"] { background: var(--surf) !important; color: var(--faint) !important; box-shadow: none !important; }
 .link { color: var(--teal); font-weight: 600; font-size: 14px; }
+/* Round × buttons: close a sheet, remove a player or chip */
+.x { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--deep); display: grid; place-items: center; }
+.screen .x { background: var(--surf); }
 
-/* chips and avatars share the dashed chip edge */
+/* ========== 6. Chips and avatars (they share the dashed chip edge) ========== */
+
+/* --c is the chip's or player's color, --ring the chip's edge color; both are set in the HTML */
 .chip { display: inline-block; flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--c); border: 3px dashed var(--ring); }
 .chip.dot { width: 11px; height: 11px; border-width: 1.5px; border-style: solid; vertical-align: -1px; }
 .av {
@@ -99,18 +135,22 @@ h1 { font-size: 32px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1
   background: color-mix(in srgb, var(--c) 25%, var(--bg));
 }
 
-/* lists */
+/* ========== 7. Lists and rows ========== */
+
 .list { display: flex; flex-direction: column; gap: 8px; }
 .row { display: flex; align-items: center; gap: 12px; width: 100%; background: var(--surf); border-radius: var(--r-md); padding: 10px 12px; }
-.row.hl { box-shadow: inset 0 0 0 1.5px var(--fg); }
+.row.hl { box-shadow: inset 0 0 0 1.5px var(--fg); }   /* just changed (a rebuy) */
 .row.hl .tag { background: var(--bg); }   /* keep the tag pills visible on the highlighted row */
+/* The middle of a row: a name on top, details under it */
 .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
 .grow strong { font-weight: 600; font-size: 15px; }
 .grow strong small { font-weight: 400; }
 .grow small { color: var(--muted); font-size: 12px; }
 .tags { display: flex; gap: 6px; flex-wrap: wrap; }
 .tag { font-size: 11px; color: var(--muted); background: var(--surf); border-radius: var(--r-sm); padding: 3px 7px; display: inline-flex; gap: 5px; align-items: center; }
+/* Chips with counts (● ×10), and rows of chip dots */
 .tokens { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px; }
+.dots { display: inline-flex; gap: 6px; }
 .token { display: inline-flex; gap: 6px; align-items: center; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* On the main screens, lists are plain rows split by thin lines, like a phone's settings list.
@@ -122,20 +162,22 @@ h1 { font-size: 32px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1
   box-shadow: none; background: var(--surf); border-radius: var(--r-md);
   width: calc(100% + 24px); margin-inline: -12px; padding-inline: 12px;
 }
-.screen .x { background: var(--surf); }
+/* separator lines start at the name, past the 36px avatar and 12px gap */
+.screen .list.inset > li + li { border-top: 0; background: linear-gradient(var(--line), var(--line)) 48px 0 / 100% 1px no-repeat; }
+.empty-state { background: var(--surf); border-radius: var(--r-md); padding: 20px; color: var(--muted); font-size: 14px; line-height: 1.5; text-align: center; }
+
+/* ========== 8. Live game ========== */
+
+.card { background: var(--surf); border-radius: var(--r-lg); padding: 20px; }   /* the pot */
+.card h2 { font-size: 14px; font-weight: 400; color: var(--muted); }
+.potnum { font-size: 48px; font-weight: 800; letter-spacing: -.02em; line-height: 1; margin: 6px 0 20px; font-variant-numeric: tabular-nums; }
 /* Players who left mid-game: still on the books, but no longer at the table */
 .row.gone .av { opacity: .5; }
 .row.gone strong { color: var(--muted); }
 
-/* banners */
-.banner { display: flex; align-items: center; gap: 12px; width: 100%; border-radius: var(--r-md); padding: 12px 14px; font-size: 14px; }
-.banner > span { flex: 1; display: flex; flex-direction: column; gap: 2px; }
-.banner small { color: var(--muted); font-size: 13px; }
-.bad { background: var(--redbg); box-shadow: inset 0 0 0 1.5px var(--red); }
-.good { background: var(--tealbg); box-shadow: inset 0 0 0 1.5px var(--teal); }
-.info { background: var(--surf); }
+/* ========== 9. Cash out and results ========== */
 
-/* cash out and results */
+/* The tally card: counted so far, against the pot. --fill colors the bar: teal when it matches, red when it doesn't. */
 .tally > p:first-child { color: var(--muted); font-size: 15px; }
 .tally strong { color: var(--fg); font-size: 36px; font-weight: 800; letter-spacing: -.02em; margin-right: 4px; font-variant-numeric: tabular-nums; }
 .tally.ok { --fill: var(--teal); }
@@ -148,19 +190,28 @@ progress::-moz-progress-bar { background: var(--fill, var(--fg)); border-radius:
 .note svg { flex: none; }
 .tally.ok .note { color: var(--teal); }
 .tally.off .note { color: var(--red-text); }
-.count { flex: none; background: var(--tealbg); color: var(--teal); border-radius: var(--r-md); padding: 10px 18px; font-size: 15px; font-weight: 600; }
-/* separator lines start at the name, past the 36px avatar and 12px gap */
-.screen .list.inset > li + li { border-top: 0; background: linear-gradient(var(--line), var(--line)) 48px 0 / 100% 1px no-repeat; }
-/* Results: every row ends in a same-width action slot, so the money column lines up */
+.count { flex: none; background: var(--tealbg); color: var(--teal); border-radius: var(--r-md); padding: 10px 18px; font-size: 15px; font-weight: 600; }   /* the Count tag on rows not counted yet */
+
+/* "Everything adds up" */
+.banner { display: flex; align-items: center; gap: 12px; width: 100%; border-radius: var(--r-md); padding: 12px 14px; font-size: 14px; }
+.banner > span { flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.banner small { color: var(--muted); font-size: 13px; }
+.good { background: var(--tealbg); box-shadow: inset 0 0 0 1.5px var(--teal); }
+
+/* Payout rows: every row ends in a same-width action slot, so the money column lines up */
 .act { flex: none; width: 64px; display: flex; justify-content: center; text-align: center; }
+.row.keeps .amt { margin-right: 76px; }   /* the banker has no action: line up with the amounts above (64px slot + 12px gap) */
 .pay { background: var(--teal); color: var(--bg); border-radius: var(--r-md); padding: 7px 0; width: 100%; text-align: center; font-weight: 600; font-size: 14px; }
-.paid { background: var(--tealbg); color: var(--teal); border-radius: var(--r-md); padding: 7px 0; width: 100%; font-weight: 600; font-size: 14px; }
-.nil { color: var(--muted); font-size: 12px; line-height: 1.25; }
+.paid { background: var(--tealbg); color: var(--teal); border-radius: var(--r-md); padding: 7px 0; width: 100%; text-align: center; font-weight: 600; font-size: 14px; }
+@media (hover: hover) { .paid:hover { background: var(--tealbg-hover); } }   /* Paid is a button: tap to undo the payment */
+.paid:active { background: var(--tealbg-press); }
+.nil { color: var(--muted); font-size: 12px; line-height: 1.25; }   /* "Nothing owed" */
 .grow .up { color: var(--teal); }        /* won money: teal + "Up" */
 .grow .down { color: var(--red-text); }  /* lost money: red + "Down" */
-.empty-state { background: var(--surf); border-radius: var(--r-md); padding: 20px; color: var(--muted); font-size: 14px; line-height: 1.5; text-align: center; }
 
-/* sheets */
+/* ========== 10. Sheets ========== */
+
+/* A sheet slides up from the bottom over a dark scrim */
 .scrim { position: absolute; inset: 0; z-index: 8; background: rgba(0,0,0,.6); }
 .sheet {
   position: absolute; inset: auto 0 0 0; z-index: 9; margin: 0 auto; width: auto; max-width: 600px;
@@ -169,47 +220,72 @@ progress::-moz-progress-bar { background: var(--fill, var(--fg)); border-radius:
   padding: 22px max(20px, var(--safe-r)) var(--pad-b) max(20px, var(--safe-l));
   display: flex; flex-direction: column; gap: 12px;
 }
-.sheet.anim { animation: up .22s ease-out; }
+.sheet:focus { outline: none; }   /* it takes focus when it opens, so screen readers start there; no ring around the whole sheet */
+.sheet.anim { animation: up .22s ease-out; }   /* only when it opens, not on every redraw */
 @keyframes up { from { transform: translateY(40px); opacity: .4; } }
 @media (prefers-reduced-motion: reduce) { .sheet.anim { animation: none; } }
 .sheet-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 6px; }
 .sheet-head h2 { font-size: 22px; font-weight: 800; letter-spacing: -.02em; }
 .sheet-head p { color: var(--muted); font-size: 14px; margin-top: 2px; }
 .sheet > .primary, .sheet > .secondary, .sheet .form > .primary { margin-top: 8px; }
-.sheet > .two { margin-top: 8px; }
 .sheet [aria-disabled="true"] { background: var(--deep) !important; }   /* the sheet is --surf, so a --surf button would vanish */
 .hint { color: var(--muted); font-size: 13px; text-align: center; }
-.x { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--deep); display: grid; place-items: center; }
+
+/* ========== 11. Pick one (radio buttons) ========== */
+
+/* Who's rebuying, and which chips: radio buttons, drawn as tiles, rows or a two-way switch.
+   Each radio is invisible and covers its whole label, so taps land on it and keyboards and screen readers get a normal radio. */
+.choices label { position: relative; cursor: pointer; }
+.choices input { position: absolute; top: 0; left: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.choices label:has(input:focus-visible) { outline: 2px solid #5B8CFF; outline-offset: 2px; }
 .tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .tile { background: var(--deep); border-radius: var(--r-md); padding: 12px 4px; display: flex; flex-direction: column; align-items: center; gap: 8px; font-size: 14px; }
-.tile[aria-pressed="true"], .row[aria-pressed="true"] { box-shadow: inset 0 0 0 2px var(--fg); }
-.picklist { max-height: 230px; overflow-y: auto; }
+.tile:has(input:checked), .picklist .row:has(input:checked) { box-shadow: inset 0 0 0 2px var(--fg); }
+.picklist { max-height: 230px; overflow-y: auto; }   /* more than 6 players: a scrolling list */
 .picklist .row { background: var(--deep); }
 .seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: var(--r-md); background: var(--deep); }
-.seg button { text-align: center; padding: 9px; border-radius: var(--r-sm); font-size: 14px; color: var(--muted); }
-.seg button[aria-pressed="true"] { background: var(--surf); color: var(--fg); font-weight: 600; }
+.seg label { text-align: center; padding: 9px; border-radius: var(--r-sm); font-size: 14px; color: var(--muted); }
+.seg label:has(input:checked) { background: var(--surf); color: var(--fg); font-weight: 600; }
+
+/* ========== 12. Inside sheets ========== */
+
+/* Chip rows with − and + steppers (counting, choosing rebuy chips) */
 .crow { display: flex; align-items: center; gap: 12px; background: var(--deep); border-radius: var(--r-md); padding: 9px 14px; }
-.crow.on { box-shadow: inset 0 0 0 1.5px var(--fg); }
+.crow.on { box-shadow: inset 0 0 0 1.5px var(--fg); }   /* has some chips */
 .step { display: flex; align-items: center; gap: 10px; }
 .step button { width: 32px; height: 32px; border-radius: 50%; background: var(--surf); display: grid; place-items: center; }
 .step output { width: 28px; text-align: center; font-weight: 600; font-size: 18px; font-variant-numeric: tabular-nums; }
+.split.total { font-size: 14px; }
+.split.total output { font-weight: 600; }
 .panel { background: var(--deep); border-radius: var(--r-md); padding: 12px 14px; }
-.big { font-size: 40px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.big { font-size: 40px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }   /* the amount on the Count, Remove and Pay sheets */
+
+/* A player's details: what they put in */
 dl.details { background: var(--deep); border-radius: var(--r-md); padding: 4px 14px; }
 dl.details div { display: flex; justify-content: space-between; padding: 9px 0; font-size: 14px; }
 dl.details dt { color: var(--muted); }
+dl.details .total { border-top: 1px solid var(--line); }
+dl.details .total dt { color: var(--fg); font-weight: 600; }
+
+/* Chip values */
+dl.values .crow { padding: 13px 14px; }
+dl.values dt { flex-direction: row; align-items: center; gap: 12px; }
+
+/* Help */
 .steps { padding-left: 20px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; line-height: 1.5; }
 .gloss { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; font-size: 14px; line-height: 1.45; }
 .gloss dt { font-weight: 600; }
 .gloss dd { color: var(--muted); }
 h3 { font-size: 16px; margin-top: 8px; }
 
-/* forms */
+/* ========== 13. Forms ========== */
+
 .form { display: flex; flex-direction: column; gap: 20px; }
 .form > .attached { margin-top: -12px; }   /* sits right under the field it belongs to (the custom buy-in amount) */
-.field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+.field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }   /* a label and its input */
 .field > legend { margin-bottom: 6px; }   /* same 6px label-to-content gap as the labeled inputs */
 .field .list { color: var(--fg); }        /* player names are content, not label text */
+.field .names { margin-bottom: 8px; }
 input:not([type="color"]), select { width: 100%; background: var(--deep); border: 1px solid var(--field); border-radius: var(--r-sm); padding: 11px 12px; color: var(--fg); font-size: 15px; }
 /* Dropdowns draw their own arrow: the built-in one ignores padding and sits against the border (Safari, Chrome on Mac).
    Same chevron and inset as the text, 12px in from the edge. */
@@ -219,35 +295,46 @@ select {
   background-repeat: no-repeat; background-position: right 12px center; background-size: 18px;
 }
 input[type="color"] { width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: none; flex: none; }
+.err { color: var(--red-text); font-size: 14px; }
+.err:empty { display: none; }
+
+/* The player name field and its Add button */
 .addrow { display: flex; gap: 8px; align-items: stretch; }   /* stretch: the button is exactly as tall as the field */
 .addrow button { flex: none; width: auto; padding-inline: 18px; }
 /* Add (player): an action, so it gets the Count button's teal tint, not gray. Same corners as the field beside it. */
 .add { display: flex; align-items: center; gap: 6px; border-radius: var(--r-sm); background: var(--tealbg); color: var(--teal); font-size: 15px; font-weight: 600; }
 @media (hover: hover) { .add:hover { background: var(--tealbg-hover); } }
 .add:active { background: var(--tealbg-press); }
-.editrow { display: grid; grid-template-columns: var(--editcols); gap: 8px; align-items: center; }
-.editrow input { padding: 9px 8px; font-size: 14px; }
+
+/* ========== 14. Chip editor (New game screen and the Edit chip values sheet) ========== */
+
+.chipedit { display: flex; flex-direction: column; gap: 8px; }
+.chipedit .link { align-self: flex-start; }
+/* A table, a row per chip. border-spacing makes the gaps (--gap between columns, 8px between rows);
+   the negative margin takes back the spacing it also puts around the outside.
+   Both number columns are 64px, so "Per buy-in" fits right-aligned. */
+.chiptable { --gap: 8px; width: calc(100% + 2 * var(--gap)); margin: -8px calc(-1 * var(--gap)); table-layout: fixed; border-collapse: separate; border-spacing: var(--gap) 8px; }
+.chiptable .c-color { width: 36px; }
+.chiptable .c-value, .chiptable .c-mix { width: 64px; }
+.chiptable .c-x { width: 34px; }
+.chiptable th, .chiptable td { padding: 0; }
+.chiptable td { vertical-align: middle; color: var(--fg); }   /* the fields and × buttons are content, not label text */
+.editrow input { padding: 9px 8px; font-size: 14px; }   /* (after the input rule in section 13, which it overrides) */
 /* numbers right-aligned so values line up by the decimal; headers sit over the numbers (8px padding + 1px border) */
 .editrow input[inputmode="decimal"], .editrow input[type="number"] { text-align: right; font-variant-numeric: tabular-nums; }
 /* No spin arrows on the Per buy-in counts: Chrome keeps room for them, which pushed the numbers off the right edge */
 .editrow input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .editrow input[type="number"]::-webkit-inner-spin-button, .editrow input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
-.cols { display: grid; grid-template-columns: var(--editcols); gap: 8px; font-size: 11px; color: var(--muted); white-space: nowrap; }
-.cols span:nth-child(2) { grid-column: 2; }
-.cols span:nth-child(3), .cols span:nth-child(4) { text-align: right; padding-right: 9px; }
-.err { color: var(--red-text); font-size: 14px; }
-
-/* chip editor (new game screen and the Edit chip values sheet) */
-.chipedit { display: flex; flex-direction: column; gap: 8px; }
-.chipedit .link { align-self: flex-start; }
-.screen .chipedit .list { gap: 8px; }
-.screen .chipedit .list > li + li { border-top: 0; }
+.cols th { font-size: 11px; font-weight: 400; color: var(--muted); text-align: left; white-space: nowrap; }
+.cols th:nth-child(3), .cols th:nth-child(4) { text-align: right; padding-right: 9px; }
+/* The check under it: do one buy-in's chips add up? */
 .mixsum { font-size: 13px; color: var(--muted); }
 .sum-ok { color: var(--teal); display: inline-flex; gap: 6px; align-items: center; }
 .sum-off { color: var(--red-text); }
-.err:empty { display: none; }
 
-/* toast */
+/* ========== 15. Toast ========== */
+
+/* The message at the bottom after something changes, often with Undo */
 .toast {
   position: absolute; left: var(--gutter); right: var(--gutter); bottom: calc(72px + var(--pad-b)); z-index: 5;
   display: flex; align-items: center; gap: 10px;
@@ -256,17 +343,8 @@ input[type="color"] { width: 36px; height: 36px; padding: 0; border: 0; border-r
 .toast span { flex: 1; }
 .toast button { text-decoration: underline; font-weight: 600; }
 
-/* stand-in Venmo screen (its own look, since it stands in for another app) */
-.venmo { height: 100%; display: flex; flex-direction: column; background: #F4F6F8; color: #1B1B1B; }
-/* Blue is #2470B0, a little darker than before, so white text on it and blue text on the page both pass WCAG AA */
-.venmo header { background: #2470B0; color: #fff; padding: calc(28px + var(--safe-t)) var(--gutter) 18px; font-weight: 800; font-size: 20px; }
-.venmo header p { font-weight: 400; font-size: 12px; margin-top: 4px; }
-.venmo main { flex: 1; padding: 24px var(--gutter) var(--pad-b); display: flex; flex-direction: column; gap: 12px; }
-.venmo section { background: #fff; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 6px; margin-bottom: auto; }
-.vbtn { width: 100%; text-align: center; border-radius: 99px; padding: 14px; font-weight: 600; background: #2470B0; color: #fff; }
-.vbtn.ghost { background: none; color: #2470B0; box-shadow: inset 0 0 0 1.5px #2470B0; }
+/* ========== 16. Touch screens: bigger tap targets without changing the look ========== */
 
-/* Touch screens: bigger tap targets without changing the look */
 @media (pointer: coarse) {
   .icon, .x, .step button { position: relative; }
   .icon::after, .x::after, .step button::after { content: ""; position: absolute; inset: -6px; }
@@ -275,13 +353,15 @@ input[type="color"] { width: 36px; height: 36px; padding: 0; border: 0; border-r
   input:not([type="color"]), select, .editrow input { font-size: 16px; }
 }
 
-/* Very narrow phones (iPhone SE 1st gen and similar): stack side-by-side buttons,
-   and tighten the chip editor so chip names aren't cut off */
+/* ========== 17. Very narrow phones (iPhone SE 1st gen and similar) ========== */
+
+/* Stack side-by-side buttons, and tighten the chip editor so chip names aren't cut off */
 @media (max-width: 359px) {
   .two { grid-template-columns: 1fr; }
-  :root { --editcols: 36px minmax(0, 1fr) 56px 54px 34px; }
-  .editrow, .cols { gap: 6px; }
+  .chiptable { --gap: 6px; }
+  .chiptable .c-value { width: 56px; }
+  .chiptable .c-mix { width: 54px; }
   .editrow input { padding-inline: 6px; }
-  .cols span:nth-child(3), .cols span:nth-child(4) { padding-right: 7px; }
-  .cols span:nth-child(4) { padding-right: 0; }   /* "Per buy-in" only fits flush right here */
+  .cols th:nth-child(3), .cols th:nth-child(4) { padding-right: 7px; }
+  .cols th:nth-child(4) { padding-right: 0; }   /* "Per buy-in" only fits flush right here */
 }

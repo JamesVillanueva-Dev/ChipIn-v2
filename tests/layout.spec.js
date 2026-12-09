@@ -49,7 +49,7 @@ test.describe('on a small phone (320px wide)', () => {
     await page.getByRole('button', { name: 'Start game' }).click();
     await fits('live game');
     await page.getByRole('button', { name: 'Add a rebuy' }).click();
-    await sheet(page).getByRole('button', { name: 'Choose chips' }).click();
+    await sheet(page).getByRole('radio', { name: 'Choose chips' }).click();
     await fits('rebuy sheet');
     await sheet(page).getByRole('button', { name: 'Close' }).click();
     await page.getByRole('button', { name: 'Chip values' }).click();
@@ -65,6 +65,9 @@ test.describe('on a small phone (320px wide)', () => {
     await fits('results');
     await page.locator('.screen li.row', { hasText: 'Ben' }).getByRole('button', { name: 'Pay' }).click();
     await fits('pay sheet');
+    await sheet(page).getByRole('button', { name: 'Mark as paid' }).click();
+    await page.getByRole('button', { name: 'Paid: mark Ben as unpaid' }).click();
+    await fits('mark as unpaid sheet');
   });
 });
 
@@ -96,7 +99,7 @@ test('the Add player button reads as an action: teal, and the same size as the n
 test('in the chip table, the Value and Per buy-in numbers line up on the right', async ({ page }) => {
   await newGameScreen(page);
   // Both headers end 9px in from their column's right edge (the inputs' padding + border), and fit their column
-  const headers = await page.evaluate(() => [...document.querySelectorAll('.cols span')].slice(2).map(h => {
+  const headers = await page.evaluate(() => [...document.querySelectorAll('.cols th')].slice(2, 4).map(h => {
     const range = document.createRange();
     range.selectNodeContents(h);
     const text = range.getBoundingClientRect(), col = h.getBoundingClientRect();

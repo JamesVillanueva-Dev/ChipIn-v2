@@ -27,8 +27,8 @@ test.describe('rebuys', () => {
     await expect(sheet(page)).toBeVisible();
     await expect(pot(page)).toHaveText('$30.00');
 
-    await sheet(page).getByRole('button', { name: 'Ben', exact: true }).click();
-    await expect(sheet(page).getByRole('button', { name: 'Ben', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await sheet(page).getByRole('radio', { name: 'Ben', exact: true }).click();
+    await expect(sheet(page).getByRole('radio', { name: 'Ben', exact: true })).toBeChecked();
     await sheet(page).getByRole('button', { name: 'Add $10 rebuy for Ben' }).click();
     await expect(pot(page)).toHaveText('$40.00');
     await expect(toast(page)).toContainText('Ben rebought $10');
@@ -38,8 +38,8 @@ test.describe('rebuys', () => {
 
   test('a rebuy can be any chips, and can be undone', async ({ page }) => {
     await page.getByRole('button', { name: 'Add a rebuy' }).click();
-    await sheet(page).getByRole('button', { name: 'Cy', exact: true }).click();
-    await sheet(page).getByRole('button', { name: 'Choose chips' }).click();
+    await sheet(page).getByRole('radio', { name: 'Cy', exact: true }).click();
+    await sheet(page).getByRole('radio', { name: 'Choose chips' }).click();
     await expect(sheet(page).getByRole('button', { name: 'Add some chips first' })).toHaveAttribute('aria-disabled', 'true');
     await addChips(page, { Black: 1, Green: 2 });
     await expect(sheet(page)).toContainText('3 chips');
@@ -78,12 +78,9 @@ test.describe('adding a player mid-game', () => {
     await expect(sheet(page).locator('.err')).toHaveText('Add a name first.');
 
     await page.locator('#p-name').fill('Dee');
-    await page.locator('#p-venmo').fill('@dee');
     await sheet(page).getByRole('button', { name: 'Add player' }).click();
     await expect(pot(page)).toHaveText('$40.00');
     await expect(toast(page)).toContainText('Dee is in for $10');
-    await openPlayer(page, 'Dee');
-    await expect(sheet(page)).toContainText('@dee');
   });
 
   test('can be undone', async ({ page }) => {
@@ -143,8 +140,8 @@ test.describe('leaving mid-game', () => {
 
     await page.getByRole('button', { name: 'Add a rebuy' }).click();
     const who = sheet(page).getByRole('group', { name: 'Player' });   // can't rebuy for someone who left
-    await expect(who.getByRole('button')).toHaveCount(2);
-    await expect(who.getByRole('button', { name: 'Ben', exact: true })).toHaveCount(0);
+    await expect(who.getByRole('radio')).toHaveCount(2);
+    await expect(who.getByRole('radio', { name: 'Ben', exact: true })).toHaveCount(0);
   });
 
   test('the banker can’t leave', async ({ page }) => {
@@ -166,12 +163,28 @@ test.describe('leaving mid-game', () => {
     await expect(leftSection(page)).toHaveCount(0);
   });
 
-  test('once paid, they can’t come back', async ({ page }) => {
+  test('once paid, they can’t come back, unless the payment is undone', async ({ page }) => {
     await remove(page, 'Cy', { Black: 1 });
     await sheet(page).getByRole('button', { name: 'Mark as paid' }).click();
     await openPlayer(page, 'Cy');
     await expect(sheet(page)).toContainText('Already paid. To play again, add them as a new player.');
     await expect(sheet(page).getByRole('button', { name: /back in the game/ })).toHaveCount(0);
+
+    await sheet(page).getByRole('button', { name: 'Mark Cy as unpaid' }).click();
+    await expect(sheet(page).getByRole('heading', { name: 'Mark Cy as unpaid?' })).toBeVisible();
+    await sheet(page).getByRole('button', { name: 'Keep as paid' }).click();
+    await expect(sheet(page).getByRole('heading', { name: 'Cy', exact: true })).toBeVisible();   // back on their details, still paid
+    await expect(sheet(page)).toContainText('Already paid.');
+
+    await sheet(page).getByRole('button', { name: 'Mark Cy as unpaid' }).click();
+    await expect(sheet(page)).toContainText("They'll show as owed $5.00 again");
+    await sheet(page).getByRole('button', { name: 'Mark as unpaid' }).click();
+    await expect(toast(page)).toContainText('Cy is marked as unpaid');
+    await expect(sheet(page).getByRole('heading', { name: 'Cy', exact: true })).toBeVisible();
+    await expect(sheet(page).getByRole('button', { name: 'Pay Cy $5.00' })).toBeVisible();
+    await expect(sheet(page).getByRole('button', { name: 'Put Cy back in the game' })).toBeVisible();
+    await sheet(page).getByRole('button', { name: 'Close' }).click();
+    await expect(row(page, 'Cy')).toContainText('owed $5.00');
   });
 
   test('with no chips left there’s nothing to pay, and it can be undone', async ({ page }) => {

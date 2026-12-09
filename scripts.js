@@ -1,452 +1,1076 @@
-/* ---------- helpers ---------- */
+/* ChipIn: keeps track of the money at poker night.
+
+   HOW THIS FILE WORKS
+   Everything the app knows is in one object, `state`: the saved games, which screen and sheet are open, and any
+   form being filled in. render() draws the whole app from it: the current screen (SCREENS), with the toast and the
+   open sheet (SHEETS) on top. Screens and sheets are plain functions that return HTML.
+
+   Every change goes through act(name, data), which runs ACTIONS[name], saves the games, and draws again.
+   The HTML says which action an element runs:
+     data-do="name"       tapping it runs that action, with the element's other data-* values (data-id and so on)
+     data-act="name"      typing in or changing the field runs that action, with { value }
+     data-submit="name"   submitting the form runs that action
+     data-bind="a.b"      typing copies the value into state.a.b without drawing again, so the cursor stays put;
+       plus data-live     ...then draws again (the rebuy search filters as you type)
+       plus data-sum      ...then updates only the check under the chip editor
+
+   CONVENTIONS
+   - Money is always whole cents (1000 is $10.00). money() and moneyShort() turn it into text.
+   - Games are saved exactly as they are (see save()), so renaming a field of Game or Player breaks saved games.
+   - Names people type are cleaned (cleanText) before they're kept, since they end up inside HTML.
+
+   SECTIONS
+   data types · helpers · game rules and math · chip editor drafts · state and saving · screens · sheets ·
+   render · actions · events · start · offline */
+'use strict';
+
+/* ========== data types (for JSDoc and editor hints; nothing here runs) ========== */
+
+/**
+ * A kind of chip in a game.
+ * @typedef {Object} Chip
+ * @property {string} id     Short id, e.g. 'w'. The key for this chip in a {@link Mix}.
+ * @property {string} name   e.g. 'White'
+ * @property {string} color  CSS hex color, e.g. '#FFFFFF'
+ * @property {number} value  What one chip is worth, in cents
+ */
+
+/**
+ * How many of each chip, by chip id, e.g. { w: 10, r: 4 }. Chips that aren't there count as 0.
+ * @typedef {Object<string, number>} Mix
+ */
+
+/**
+ * Money a player put in.
+ * @typedef {Object} LedgerEntry
+ * @property {'Buy-in'|'Rebuy'} type
+ * @property {number} amount  In cents
+ * @property {Mix} chips      The chips they got for it
+ */
+
+/**
+ * @typedef {Object} Player
+ * @property {string} id
+ * @property {string} name
+ * @property {string} init     Initials, shown in their avatar
+ * @property {string} color    Avatar color
+ * @property {string} [left]   The clock time they left mid-game, e.g. '9:41 pm'. Not there while they're playing.
+ * @property {number} [leftAt] The same moment in ms since 1970 (not in games saved before it was added)
+ */
+
+/**
+ * One poker night. Saved on the device as it is, so renaming a field breaks saved games.
+ * @typedef {Object} Game
+ * @property {string} id
+ * @property {string} name
+ * @property {string} date        The day it was played, e.g. 'Dec 5'
+ * @property {string} started     The clock time it started, e.g. '9:41 pm'
+ * @property {number} [startedAt] The same moment in ms since 1970 (not in games saved before it was added)
+ * @property {number} buyIn       In cents
+ * @property {'live'|'cashout'|'results'|'done'} status
+ * @property {Chip[]} chips
+ * @property {Mix} mix            The chips one buy-in gets
+ * @property {Player[]} players   In the order they joined
+ * @property {string} banker      The banker's player id
+ * @property {Object<string, LedgerEntry[]>} ledger      Money each player put in, by player id
+ * @property {Object<string, Mix|null>|null} counts      The chips each player ended with (or left with), by player id.
+ *                                                        null until cash out starts or someone leaves; null for one
+ *                                                        player means not counted yet.
+ * @property {Object<string, number>} [countedAt]        When each count was saved, in ms since 1970
+ * @property {Object<string, true>} paid                 Players the banker has paid, by player id
+ */
+
+/**
+ * A chip in the chip editor: its value as typed dollars instead of cents.
+ * @typedef {Chip & { dollars: string }} ChipDraft
+ */
+
+/**
+ * What the chip editor works on (the New game form, and the Edit chip values sheet).
+ * @typedef {Object} ChipEditorDraft
+ * @property {ChipDraft[]} chips
+ * @property {Object<string, number|string>} mix  Chips per buy-in, by chip id (strings while they're being typed)
+ * @property {number} buyIn  In cents
+ */
+
+/**
+ * The New game form, as it's filled in.
+ * @typedef {ChipEditorDraft & {
+ *   name: string, custom: boolean, customText: string, names: string[], banker: string
+ * }} GameDraft
+ *   custom: "Other" is picked, so the buy-in is typed (customText, in dollars). banker: the banker's name.
+ */
+
+/**
+ * Everything the app knows right now. Only `games` (and which one is open) is saved.
+ * @typedef {Object} State
+ * @property {Game[]} games
+ * @property {number} gameIndex  The open game: its index in games
+ * @property {'home'|'setup'|'live'|'cashout'|'results'} screen  A key of SCREENS
+ * @property {string|null} sheet  The open sheet (a key of SHEETS), or null
+ * @property {GameDraft|ChipEditorDraft|{name: string}|null} draft  The form being filled in, if any
+ * @property {string} error      The error shown on the form being filled in
+ * @property {string} nameError  "Enter a name", under the New game player field
+ * @property {{text: string, undo?: function(): void}|null} toast  The message at the bottom, with its Undo
+ * @property {{playerId: string|null, mode: 'standard'|'choose', chips: Mix}|null} rebuy  The Add a rebuy sheet
+ * @property {string} playerSearch  "Find a player" on the Add a rebuy sheet (more than 6 players)
+ * @property {{playerId: string, chips: Mix}|null} counting  The Count and Remove sheets: whose chips, counted so far
+ * @property {string|null} playerId  Whose details the player sheet shows
+ * @property {string|null} payeeId   Who the Pay and Mark as unpaid sheets are about
+ * @property {string|null} sheetBeforeUnpay  Where Mark as unpaid goes back to (the player sheet, or nothing)
+ * @property {string|null} justRebought  The player whose row is highlighted after their rebuy
+ * @property {string|null} focusId  A field to focus (with its text selected) after the next render
+ */
+
+/* ========== helpers: text, money, time, and small pieces of HTML ========== */
+
+/** SVG drawing for each icon, on a 24×24 grid. Drawn by icon(). */
 const ICONS = {
-  left: '<path d="m15 18-6-6 6-6"/>', right: '<path d="m9 18 6-6-6-6"/>', arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
-  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>', minus: '<path d="M5 12h14"/>', x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
-  check: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>', tick: '<path d="M20 6 9 17l-5-5"/>',
+  left: '<path d="m15 18-6-6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  minus: '<path d="M5 12h14"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  check: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+  tick: '<path d="M20 6 9 17l-5-5"/>',
   warn: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
   user: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6"/><path d="M22 11h-6"/>',
-  chip: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
-  help: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>',
-  pencil: '<path d="M21.2 6.8a2.8 2.8 0 0 0-4-4L3.8 16.2a2 2 0 0 0-.5.8l-1.3 4.4a.5.5 0 0 0 .6.6l4.4-1.3a2 2 0 0 0 .8-.5z"/>',
-  ext: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
+  help: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/>'
 };
-const icon = (name, size = 18, color = 'currentColor') =>
-  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
 
+/**
+ * An icon as inline SVG. Icons are decoration, hidden from screen readers: the text or label next to them says what they mean.
+ * @param {keyof typeof ICONS} name
+ * @param {number} [size=18]  Width and height, in px
+ * @param {string} [color='currentColor']  Line color (any CSS color)
+ * @returns {string} HTML
+ */
+function icon(name, size = 18, color = 'currentColor') {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+}
+
+/** The faint "›" at the end of rows that open something. */
+const CHEVRON = icon('right', 16, 'rgba(255,255,255,.5)');
+
+/**
+ * Money with cents, for totals and amount columns: 1000 → "$10.00".
+ * @param {number} cents
+ * @returns {string}
+ */
 const money = cents => '$' + (cents / 100).toFixed(2);
-const short = cents => cents % 100 ? money(cents) : '$' + cents / 100;
-const clean = text => String(text).replace(/[<>&"]/g, '').trim();
-const handle = text => clean(text).replace(/^@+/, '').replace(/\s+/g, '');   // Venmo username, stored without the @
-const clone = obj => JSON.parse(JSON.stringify(obj));
-const newId = () => Math.random().toString(36).slice(2, 8);
-const isLight = hex => { const n = parseInt(hex.slice(1), 16); return ((n >> 16) * 299 + ((n >> 8) & 255) * 587 + (n & 255) * 114) / 1000 > 150; };
-const chip = (c, cls = '') => `<span class="chip ${cls}" style="--c:${c.color};--ring:${isLight(c.color) ? '#3A3A3A' : '#FFFFFF'}"></span>`;
-const avatar = p => `<span class="av" style="--c:${p.color}" aria-hidden="true">${p.init}</span>`;
-const initials = name => { const w = name.split(/\s+/); return (w.length > 1 ? w[0][0] + w[1][0] : name.slice(0, 2)).toUpperCase(); };
 
-/* ---------- game data ---------- */
+/**
+ * Money with cents only when there are some, for labels like "$10 buy-in": 1000 → "$10", 1250 → "$12.50".
+ * @param {number} cents
+ * @returns {string}
+ */
+const moneyShort = cents => (cents % 100 ? money(cents) : '$' + cents / 100);
+
+/**
+ * Typed dollars as cents: "12.5" → 1250. Anything that isn't a number is 0.
+ * @param {string|number} dollars
+ * @returns {number}
+ */
+const toCents = dollars => Math.round(parseFloat(dollars) * 100) || 0;
+
+/**
+ * Text someone typed, made safe to put in HTML: drops < > & " and trims the ends.
+ * @param {string} text
+ * @returns {string}
+ */
+const cleanText = text => String(text).replace(/[<>&"]/g, '').trim();
+
+/**
+ * A short random id, like "k3j9xq".
+ * @returns {string}
+ */
+const newId = () => Math.random().toString(36).slice(2, 8);
+
+/**
+ * A deep copy of plain data (objects, arrays, strings, numbers).
+ * @template T
+ * @param {T} data
+ * @returns {T}
+ */
+const copy = data => JSON.parse(JSON.stringify(data));
+
+/**
+ * Runs `toHtml` on each item and joins the results.
+ * @template T
+ * @param {T[]} items
+ * @param {function(T, number): string} toHtml  Gets each item and its index
+ * @returns {string} HTML
+ */
+const each = (items, toHtml) => items.map(toHtml).join('');
+
+/**
+ * Up to two letters for an avatar: "Ana Lee" → "AL", "Ben" → "BE".
+ * @param {string} name
+ * @returns {string}
+ */
+function initials(name) {
+  const words = name.split(/\s+/);
+  return (words.length > 1 ? words[0][0] + words[1][0] : name.slice(0, 2)).toUpperCase();
+}
+
+/**
+ * Whether a color looks light, by its perceived brightness.
+ * @param {string} hex  e.g. '#DC2F3C'
+ * @returns {boolean}
+ */
+function isLightColor(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  const red = n >> 16, green = (n >> 8) & 255, blue = n & 255;
+  return (red * 299 + green * 587 + blue * 114) / 1000 > 150;
+}
+
+/**
+ * A clock time, like "9:41 pm".
+ * @param {Date} [date]  Now, if left out
+ * @returns {string}
+ */
+const clockTime = (date = new Date()) => date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
+
+/**
+ * "just now" within a minute, otherwise "at 9:41 pm".
+ * @param {number} ms  A moment, in ms since 1970
+ * @returns {string}
+ */
+const sinceText = ms => (Date.now() - ms < 60000 ? 'just now' : 'at ' + clockTime(new Date(ms)));
+
+/**
+ * A time or date on screen, in a <time> element with the exact moment when it's known
+ * (games saved before the moment was kept only have the text).
+ * @param {string} text  What to show, like "9:41 pm" or "Dec 5"
+ * @param {number} [ms]  The moment, in ms since 1970
+ * @returns {string} HTML
+ */
+const timeTag = (text, ms) => (ms ? `<time datetime="${new Date(ms).toISOString()}">${text}</time>` : text);
+
+/**
+ * A drawn chip: a colored circle with the dashed chip edge.
+ * Next to its written name it's decoration; on its own (as in "● ×10") it's a picture of that chip, named for screen readers.
+ * @param {Chip} chip
+ * @param {string} [cls='']  Extra class: 'dot' for the small one
+ * @param {boolean} [named=false]  true when its name isn't written next to it
+ * @returns {string} HTML
+ */
+function drawChip(chip, cls = '', named = false) {
+  const edge = isLightColor(chip.color) ? '#3A3A3A' : '#FFFFFF';   // a dark edge on light chips, a white one on dark chips
+  const meaning = named ? `role="img" aria-label="${chip.name}"` : 'aria-hidden="true"';
+  return `<span class="chip ${cls}" style="--c:${chip.color};--ring:${edge}" ${meaning}></span>`;
+}
+
+/**
+ * A player's round avatar with their initials. Decoration: their name is always written next to it.
+ * @param {Player} player
+ * @returns {string} HTML
+ */
+const avatar = player => `<span class="av" style="--c:${player.color}" aria-hidden="true">${player.init}</span>`;
+
+/* ========== game rules and math ========== */
+
+/** Avatar colors, handed out to players in this order. */
 const PLAYER_COLORS = ['#E8A33D', '#4C9BE8', '#B07CE8', '#E86FA3', '#5CC489', '#E8D24C', '#4CD3D3', '#F08A5D'];
+
+/** @type {Chip[]} The chips a new game starts with. */
 const DEFAULT_CHIPS = [
   { id: 'w', name: 'White', color: '#FFFFFF', value: 10 },
   { id: 'r', name: 'Red', color: '#DC2F3C', value: 25 },
   { id: 'g', name: 'Green', color: '#3A9D5D', value: 100 },
   { id: 'b', name: 'Black', color: '#121212', value: 500 }
 ];
-const MIXES = { 500: { w: 10, r: 4, g: 3 }, 1000: { w: 10, r: 4, g: 3, b: 1 }, 2000: { w: 10, r: 4, g: 3, b: 3 } };
 
-const worth = (g, counts) => g.chips.reduce((sum, c) => sum + (counts[c.id] || 0) * c.value, 0);
-const chipTotal = counts => Object.values(counts).reduce((a, b) => a + b, 0);
-const chipCount = counts => { const n = chipTotal(counts); return n === 1 ? '1 chip' : `${n} chips`; };
-const paidIn = (g, id) => g.ledger[id].reduce((sum, e) => sum + e.amount, 0);
-const pot = g => g.players.reduce((sum, p) => sum + paidIn(g, p.id), 0);
-const counted = g => g.players.reduce((sum, p) => sum + (g.counts[p.id] ? worth(g, g.counts[p.id]) : 0), 0);
-const allCounted = g => g.players.every(p => g.counts[p.id]);
-const player = (g, id) => g.players.find(p => p.id === id);
-const playing = g => g.players.filter(p => !p.left);   // still at the table (not removed mid-game)
-const banker = g => player(g, g.banker);
-const screenFor = g => ({ live: 'live', cashout: 'cashout', results: 'results', done: 'results' })[g.status];
-const clock = (d = new Date()) => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }).toLowerCase();
-const since = ms => Date.now() - ms < 60000 ? 'just now' : 'at ' + clock(new Date(ms));
+/** @type {Object<number, Mix>} The buy-in amounts on the menu (in cents) and the usual chips for each. */
+const BUY_IN_MIXES = {
+  500: { w: 10, r: 4, g: 3 },
+  1000: { w: 10, r: 4, g: 3, b: 1 },
+  2000: { w: 10, r: 4, g: 3, b: 3 }
+};
 
-function makePlayer(name, index, venmo = '') {
-  return { id: newId(), name, init: initials(name), venmo, color: PLAYER_COLORS[index % PLAYER_COLORS.length] };
+/** The buy-in a new game starts with, in cents. */
+const DEFAULT_BUY_IN = 1000;
+
+/**
+ * What some chips are worth, in cents.
+ * @param {Game} game  Has the chip values
+ * @param {Mix} chips
+ * @returns {number}
+ */
+const worth = (game, chips) => game.chips.reduce((sum, chip) => sum + (chips[chip.id] || 0) * chip.value, 0);
+
+/**
+ * How many chips, in words: "1 chip", "12 chips".
+ * @param {Mix} chips
+ * @returns {string}
+ */
+function chipCountText(chips) {
+  const n = Object.values(chips).reduce((sum, count) => sum + count, 0);
+  return n === 1 ? '1 chip' : `${n} chips`;
 }
-function makeGame({ name, buyIn, names, bankerName, started, date, chips, mix }) {
-  const players = names.map((n, i) => makePlayer(n, i));
-  const g = {
-    id: newId(), name, date, started, buyIn, status: 'live',
-    chips: clone(chips), mix: { ...mix },
-    players, banker: players.find(p => p.name === bankerName).id,
+
+/**
+ * Everything a player has put in (their buy-in and rebuys), in cents.
+ * @param {Game} game
+ * @param {string} playerId
+ * @returns {number}
+ */
+const paidIn = (game, playerId) => game.ledger[playerId].reduce((sum, entry) => sum + entry.amount, 0);
+
+/**
+ * All the money in the game: everyone's buy-ins and rebuys, in cents. Players who left mid-game still count.
+ * @param {Game} game
+ * @returns {number}
+ */
+const potTotal = game => game.players.reduce((sum, player) => sum + paidIn(game, player.id), 0);
+
+/**
+ * What all the chips counted so far are worth, in cents.
+ * @param {Game} game
+ * @returns {number}
+ */
+const countedTotal = game => game.players.reduce((sum, player) => sum + (game.counts[player.id] ? worth(game, game.counts[player.id]) : 0), 0);
+
+/**
+ * @param {Game} game
+ * @param {string} id
+ * @returns {Player}
+ */
+const findPlayer = (game, id) => game.players.find(player => player.id === id);
+
+/**
+ * The players still at the table (not the ones who left mid-game).
+ * @param {Game} game
+ * @returns {Player[]}
+ */
+const activePlayers = game => game.players.filter(player => !player.left);
+
+/**
+ * @param {Game} game
+ * @returns {Player}
+ */
+const bankerOf = game => findPlayer(game, game.banker);
+
+/**
+ * The screen a game opens on: where it was left off. A finished game opens on its results.
+ * @param {Game} game
+ * @returns {State['screen']}
+ */
+const screenFor = game => ({ live: 'live', cashout: 'cashout', results: 'results', done: 'results' })[game.status];
+
+/**
+ * A new player.
+ * @param {string} name  Already cleaned
+ * @param {number} index  How many players joined before them, which picks their avatar color
+ * @returns {Player}
+ */
+function makePlayer(name, index) {
+  return { id: newId(), name, init: initials(name), color: PLAYER_COLORS[index % PLAYER_COLORS.length] };
+}
+
+/**
+ * A buy-in at the game's buy-in amount, for its usual chips. Every player's first ledger entry.
+ * @param {Game} game
+ * @returns {LedgerEntry}
+ */
+const buyInEntry = game => ({ type: 'Buy-in', amount: game.buyIn, chips: { ...game.mix } });
+
+/**
+ * A new game, with everyone bought in once.
+ * @param {Object} setup
+ * @param {string} setup.name
+ * @param {number} setup.buyIn  In cents
+ * @param {string[]} setup.names  Player names, in the order they were added
+ * @param {string} setup.bankerName  One of names
+ * @param {Chip[]} setup.chips
+ * @param {Mix} setup.mix  The chips one buy-in gets
+ * @param {Date} setup.now  When it starts
+ * @returns {Game}
+ */
+function makeGame({ name, buyIn, names, bankerName, chips, mix, now }) {
+  const players = names.map((playerName, index) => makePlayer(playerName, index));
+  const game = {
+    id: newId(), name, buyIn, status: 'live',
+    date: now.toLocaleDateString([], { month: 'short', day: 'numeric' }), started: clockTime(now), startedAt: now.getTime(),
+    chips: copy(chips), mix: { ...mix },
+    players, banker: players.find(player => player.name === bankerName).id,
     ledger: {}, counts: null, paid: {}
   };
-  players.forEach(p => g.ledger[p.id] = [{ type: 'Buy-in', amount: buyIn, chips: { ...g.mix } }]);
-  return g;
+  players.forEach(player => { game.ledger[player.id] = [buyInEntry(game)]; });
+  return game;
 }
 
-/* Chip drafts: what the chip editor works on. Values are typed in dollars, counts may be strings from inputs. */
-const chipDraft = chips => chips.map(c => ({ ...c, dollars: (c.value / 100).toFixed(2) }));
-const cents = dollars => Math.round(parseFloat(dollars) * 100) || 0;
-const chipValue = c => cents(c.dollars);
-const mixWorth = d => d.chips.reduce((sum, c) => sum + (parseInt(d.mix[c.id]) || 0) * chipValue(c), 0);
-const sameMix = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].every(k => (parseInt(a[k]) || 0) === (parseInt(b[k]) || 0));
-/* The usual chips for a buy-in. Preset amounts have their own mix. Any other amount gets the biggest preset
-   mix that fits, then the rest in the biggest chips that fit (so $15 is the $10 mix plus one more black). */
-function usualMix(d, amount) {
-  if (MIXES[amount]) return { ...MIXES[amount] };
-  const base = Object.keys(MIXES).map(Number).filter(v => v < amount && mixWorth({ chips: d.chips, mix: MIXES[v] }) <= amount).pop();
-  const mix = base ? { ...MIXES[base] } : {};
-  let rest = amount - mixWorth({ chips: d.chips, mix });
-  d.chips.map(c => [c.id, chipValue(c)]).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).forEach(([id, v]) => {
-    const n = Math.floor(rest / v);
-    if (n > 0) { mix[id] = (mix[id] || 0) + n; rest -= n * v; }
-  });
+/*  Leaving mid-game means cashing out early: the player's chips get counted and the banker pays them, but they stay
+    in the game's books. Their buy-ins are still in the pot and their count still counts, so the totals match at the
+    end. The "removePlayer" action does that; undoLeaving() brings them back and clears their count. */
+
+/**
+ * Brings back a player who left mid-game, as if they never left.
+ * @param {Game} game
+ * @param {Player} player
+ */
+function undoLeaving(game, player) {
+  delete player.left;
+  delete player.leftAt;
+  game.counts[player.id] = null;
+}
+
+/**
+ * One more (+1) or one less (-1) of a chip, never below 0.
+ * @param {Mix} chips  Changed in place
+ * @param {string} chipId
+ * @param {number} delta  1 or -1
+ */
+function stepChip(chips, chipId, delta) {
+  chips[chipId] = Math.max(0, (chips[chipId] || 0) + delta);
+}
+
+/* ========== chip editor drafts ==========
+   The chip editor (New game screen, Edit chip values sheet) works on a copy of the chips where values are typed
+   dollars and counts may be strings from the inputs. readChipDrafts() checks it and turns it back into chips. */
+
+/**
+ * Chips as the chip editor shows them, with values as dollars.
+ * @param {Chip[]} chips
+ * @returns {ChipDraft[]}
+ */
+const toChipDrafts = chips => chips.map(chip => ({ ...chip, dollars: (chip.value / 100).toFixed(2) }));
+
+/**
+ * What one chip in the editor is worth, in cents.
+ * @param {ChipDraft} chip
+ * @returns {number}
+ */
+const draftChipValue = chip => toCents(chip.dollars);
+
+/**
+ * What one buy-in's chips add up to in the editor, in cents.
+ * @param {{chips: ChipDraft[], mix: Object<string, number|string>}} draft
+ * @returns {number}
+ */
+const draftMixWorth = draft => draft.chips.reduce((sum, chip) => sum + (parseInt(draft.mix[chip.id]) || 0) * draftChipValue(chip), 0);
+
+/**
+ * Whether two mixes have the same count of every chip (a missing chip, 0 and "0" are the same).
+ * @param {Object<string, number|string>} a
+ * @param {Object<string, number|string>} b
+ * @returns {boolean}
+ */
+function sameMix(a, b) {
+  const chipIds = new Set([...Object.keys(a), ...Object.keys(b)]);
+  return [...chipIds].every(id => (parseInt(a[id]) || 0) === (parseInt(b[id]) || 0));
+}
+
+/**
+ * The usual chips for a buy-in. Amounts on the menu have their own mix. Any other amount gets the biggest menu mix
+ * that fits, then the rest in the biggest chips that fit (so $15 is the $10 mix plus one more black).
+ * @param {ChipEditorDraft} draft  Has the chip values
+ * @param {number} amount  In cents
+ * @returns {Mix}
+ */
+function usualMix(draft, amount) {
+  if (BUY_IN_MIXES[amount]) return { ...BUY_IN_MIXES[amount] };
+  const base = Object.keys(BUY_IN_MIXES).map(Number)
+    .filter(menuAmount => menuAmount < amount && draftMixWorth({ chips: draft.chips, mix: BUY_IN_MIXES[menuAmount] }) <= amount)
+    .pop();
+  const mix = base ? { ...BUY_IN_MIXES[base] } : {};
+  let rest = amount - draftMixWorth({ chips: draft.chips, mix });
+  const biggestFirst = draft.chips.map(chip => [chip.id, draftChipValue(chip)]).filter(([, value]) => value > 0).sort((a, b) => b[1] - a[1]);
+  for (const [chipId, value] of biggestFirst) {
+    const n = Math.floor(rest / value);
+    if (n > 0) {
+      mix[chipId] = (mix[chipId] || 0) + n;
+      rest -= n * value;
+    }
+  }
   return mix;
 }
-// Changing the buy-in: if the chip counts are still the usual mix, switch to the usual mix for the new amount. Custom counts stay.
-function setBuyIn(d, amount) {
-  if (sameMix(d.mix, usualMix(d, +d.buyIn))) d.mix = usualMix(d, amount);
-  d.buyIn = amount;
+
+/**
+ * Changes the buy-in amount. If the chip counts are still the usual mix, they switch to the usual mix for the new
+ * amount; counts someone changed by hand stay.
+ * @param {ChipEditorDraft} draft  Changed in place
+ * @param {number} amount  In cents
+ */
+function setBuyIn(draft, amount) {
+  if (sameMix(draft.mix, usualMix(draft, +draft.buyIn))) draft.mix = usualMix(draft, amount);
+  draft.buyIn = amount;
 }
-function readChips(d) {
-  const chips = d.chips.map(c => ({ id: c.id, name: clean(c.name) || 'Chip', color: c.color, value: chipValue(c) }));
-  if (chips.some(c => !(c.value > 0))) return { err: 'Every chip needs a value over $0.' };
+
+/**
+ * Checks the chip editor and turns it back into chips and a mix.
+ * @param {ChipEditorDraft} draft
+ * @returns {{chips: Chip[], mix: Mix, error?: undefined} | {error: string}}  An error to show, if something's off
+ */
+function readChipDrafts(draft) {
+  const chips = draft.chips.map(chip => ({ id: chip.id, name: cleanText(chip.name) || 'Chip', color: chip.color, value: draftChipValue(chip) }));
+  if (chips.some(chip => !(chip.value > 0))) return { error: 'Every chip needs a value over $0.' };
   const mix = {};
-  chips.forEach(c => { const n = parseInt(d.mix[c.id]) || 0; if (n > 0) mix[c.id] = n; });
-  const total = mixWorth(d);
-  if (total !== +d.buyIn) return { err: `Buy-in chips add up to ${money(total)}. They need to make ${money(+d.buyIn)}.` };
+  for (const chip of chips) {
+    const n = parseInt(draft.mix[chip.id]) || 0;
+    if (n > 0) mix[chip.id] = n;
+  }
+  const total = draftMixWorth(draft);
+  if (total !== +draft.buyIn) return { error: `Buy-in chips add up to ${money(total)}. They need to make ${money(+draft.buyIn)}.` };
   return { chips, mix };
 }
 
-/* ---------- state ----------
-   Games are saved on this device, so a reload (or the phone closing the app) doesn't lose them.
+/* ========== state and saving ==========
+   Games are saved on this device (localStorage), so a reload, or the phone closing the app, doesn't lose them.
    The game that was open comes back open. */
-const STORE = 'chipin';
+
+const STORAGE_KEY = 'chipin';
 const app = document.getElementById('app');
-let S, toastTimer, lastSheet = null, lastScreen = null;
+
+/** @type {State} */
+let state;
+let toastTimer;
+
+/** Loads the saved games into a fresh state. Anything unreadable is treated as no saved games. */
 function load() {
   let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(STORE)); } catch (e) {}
+  try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch (e) {}   // private mode or broken data: start empty
   const games = saved && Array.isArray(saved.games) ? saved.games : [];
   const open = saved && games[saved.open] ? saved.open : null;
-  S = {
-    games, gi: open ?? 0, screen: open === null ? 'home' : screenFor(games[open]),
-    sheet: null, draft: null, q: '', err: '', toast: null, rebuy: null, count: null, payId: null, playerId: null, lastRebuy: null, focus: null, nameErr: ''
+  state = {
+    games, gameIndex: open ?? 0, screen: open === null ? 'home' : screenFor(games[open]),
+    sheet: null, draft: null, error: '', nameError: '', toast: null,
+    rebuy: null, playerSearch: '', counting: null, playerId: null, payeeId: null, sheetBeforeUnpay: null,
+    justRebought: null, focusId: null
   };
 }
-function save() {
-  const open = ['live', 'cashout', 'results', 'venmo'].includes(S.screen) ? S.gi : null;
-  try { localStorage.setItem(STORE, JSON.stringify({ games: S.games, open })); } catch (e) {}
-}
-const G = () => S.games[S.gi];
 
+/** Saves the games, and which one is open (only while it's on screen). */
+function save() {
+  const open = ['live', 'cashout', 'results'].includes(state.screen) ? state.gameIndex : null;
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ games: state.games, open })); } catch (e) {}   // full or blocked: keep going
+}
+
+/**
+ * The open game.
+ * @returns {Game}
+ */
+const currentGame = () => state.games[state.gameIndex];
+
+/**
+ * Shows a message at the bottom for 6 seconds.
+ * @param {string} text
+ * @param {function(): void} [undo]  Puts things back; adds an Undo button to the message
+ */
 function toast(text, undo) {
   clearTimeout(toastTimer);
-  S.toast = { text, undo };
-  toastTimer = setTimeout(() => { S.toast = null; render(); }, 6000);
+  state.toast = { text, undo };
+  toastTimer = setTimeout(() => {
+    state.toast = null;
+    render();
+  }, 6000);
 }
-function openPay(p) {
-  S.payId = p.id; S.draft = { venmo: p.venmo ? '@' + p.venmo : '' }; S.sheet = 'pay';
-}
-/* Removing a player mid-game = they cash out early. Their chips get counted and the banker pays them,
-   but they stay in the game's books: their buy-ins are still in the pot and their count still counts,
-   so the totals match at the end. Bringing them back clears that count. */
-function rejoin(g, p) { delete p.left; g.counts[p.id] = null; }
 
-/* ---------- screens ---------- */
+/**
+ * Opens the Pay sheet for a player.
+ * @param {Player} player
+ */
+function openPaySheet(player) {
+  state.payeeId = player.id;
+  state.sheet = 'pay';
+}
+
+/* ========== screens ==========
+   Each screen returns its whole HTML: a .screen with a scrolling <main> and a <footer> holding its main button. */
+
+/** Words for each game status, in the home list. */
+const STATUS_LABELS = { live: 'Playing now', cashout: 'Cashing out', results: 'Paying out', done: 'Finished' };
+
+/**
+ * Home: every game, newest first.
+ * @returns {string} HTML
+ */
 function homeScreen() {
-  const label = { live: 'Playing now', cashout: 'Cashing out', results: 'Paying out', done: 'Finished' };
-  const rows = S.games.map((g, i) => `
-    <li><button class="row" data-do="open" data-i="${i}">
-      <span class="grow"><strong>${g.name}</strong><small>${label[g.status]} · ${g.players.length} players · ${money(pot(g))} pot</small></span>
-      ${icon('right', 16, 'rgba(255,255,255,.5)')}
-    </button></li>`).reverse().join('');   // newest first
-  const list = S.games.length ? `<ul class="list">${rows}</ul>` : '<p class="empty-state">No games yet. Start one when the chips come out.</p>';
+  const rows = state.games.map(gameRow).reverse().join('');
+  const list = state.games.length ? `<ul class="list">${rows}</ul>` : '<p class="empty-state">No games yet. Start one when the chips come out.</p>';
   return `<div class="screen">
     <main>
-      <header class="top"><span></span><button class="icon" data-do="help" aria-label="How ChipIn works">${icon('help', 18)}</button></header>
-      <div><h1>ChipIn</h1><p class="meta">Keeps track of the money at poker night</p></div>
+      <header class="top"><button class="icon" data-do="openHelp" aria-label="How ChipIn works">${icon('help', 18)}</button></header>
+      <hgroup><h1>ChipIn</h1><p class="meta">Keeps track of the money at poker night</p></hgroup>
       <section aria-labelledby="games-h"><h2 class="label label-row" id="games-h">Your games</h2>${list}</section>
     </main>
-    <footer><button class="primary" data-do="newgame">New game</button></footer>
+    <footer><button class="primary" data-do="newGame">New game</button></footer>
   </div>`;
 }
 
+/**
+ * A game in the home list.
+ * @param {Game} game
+ * @param {number} index  Its index in state.games
+ * @returns {string} HTML
+ */
+function gameRow(game, index) {
+  return `
+    <li><button class="row" data-do="openGame" data-index="${index}">
+      <span class="grow"><strong>${game.name}</strong><small>${STATUS_LABELS[game.status]} · ${game.players.length} players · ${money(potTotal(game))} pot</small></span>
+      ${CHEVRON}
+    </button></li>`;
+}
+
+/**
+ * New game: its name, buy-in, chips, players and banker. Fills in state.draft (a GameDraft).
+ * @returns {string} HTML
+ */
 function setupScreen() {
-  const d = S.draft;
-  const names = d.names.map((n, i) => `<li class="row"><span class="grow"><strong>${n}</strong></span><button type="button" class="x" data-do="dropname" data-i="${i}" aria-label="Remove ${n}">${icon('x', 14)}</button></li>`).join('');
+  const draft = state.draft;
+  const menuAmounts = Object.keys(BUY_IN_MIXES).map(Number);
+  const buyInOptions = each(menuAmounts, amount => `<option value="${amount}" ${!draft.custom && +draft.buyIn === amount ? 'selected' : ''}>${moneyShort(amount)}</option>`) +
+    `<option value="other" ${draft.custom ? 'selected' : ''}>Other</option>`;
+  const customAmount = draft.custom ? `<label class="field attached">Buy-in amount ($)
+          <input id="g-custom" inputmode="decimal" value="${draft.customText}" data-act="typeBuyIn" placeholder="25.00" autocomplete="off">
+        </label>` : '';
+  const names = each(draft.names, (name, index) =>
+    `<li class="row"><span class="grow"><strong>${name}</strong></span><button type="button" class="x" data-do="removeName" data-index="${index}" aria-label="Remove ${name}">${icon('x', 14)}</button></li>`);
+  const bankerOptions = each(draft.names, name => `<option ${draft.banker === name ? 'selected' : ''}>${name}</option>`) || '<option value="">Add players first</option>';
+  const nameInvalid = state.nameError ? ' aria-invalid="true"' : '';
   return `<div class="screen">
     <main>
-      <header class="top"><button class="back" data-do="home">${icon('left')}Games</button></header>
+      <header class="top"><button class="back" data-do="goHome">${icon('left')}Games</button></header>
       <h1>New game</h1>
-      <form id="setup" class="form" data-submit="startgame">
-        <label class="field">Game name <input id="g-name" data-bind="draft.name" value="${d.name}" required></label>
+      <form id="setup" class="form" data-submit="startGame">
+        <label class="field">Game name <input id="g-name" data-bind="draft.name" value="${draft.name}" required></label>
         <label class="field">Buy-in
-          <select id="g-buyin" data-act="buyin">${Object.keys(MIXES).map(Number).map(v => `<option value="${v}" ${!d.custom && +d.buyIn === v ? 'selected' : ''}>${short(v)}</option>`).join('')}<option value="other" ${d.custom ? 'selected' : ''}>Other</option></select>
+          <select id="g-buyin" data-act="pickBuyIn">${buyInOptions}</select>
         </label>
-        ${d.custom ? `<label class="field attached">Buy-in amount ($)
-          <input id="g-custom" inputmode="decimal" value="${d.customText}" data-act="custombuyin" placeholder="25.00" autocomplete="off">
-        </label>` : ''}
-        <fieldset class="field"><legend>Chips</legend>${chipEditor(d)}</fieldset>
+        ${customAmount}
+        <fieldset class="field"><legend>Chips</legend>${chipEditor(draft)}</fieldset>
         <fieldset class="field"><legend>Players</legend>
-          <ul class="list" style="margin:0 0 8px">${names}</ul>
-          <div class="addrow"><input id="g-player" placeholder="Name" aria-label="New player name" aria-describedby="g-player-err"${S.nameErr ? ' aria-invalid="true"' : ''}><button type="button" class="add" data-do="addname" aria-label="Add player">${icon('plus', 16)}Add</button></div>
-          <p class="err" id="g-player-err" role="alert">${S.nameErr}</p>
+          <ul class="list names">${names}</ul>
+          <div class="addrow"><input id="g-player" placeholder="Name" aria-label="New player name" aria-describedby="g-player-err"${nameInvalid}><button type="button" class="add" data-do="addName" aria-label="Add player">${icon('plus', 16)}Add</button></div>
+          <p class="err" id="g-player-err" role="alert">${state.nameError}</p>
         </fieldset>
         <label class="field">Banker (holds the money)
-          <select id="g-banker" data-bind="draft.banker">${d.names.map(n => `<option ${d.banker === n ? 'selected' : ''}>${n}</option>`).join('') || '<option value="">Add players first</option>'}</select>
+          <select id="g-banker" data-bind="draft.banker">${bankerOptions}</select>
         </label>
-        <p class="err" role="alert">${S.err}</p>
+        <p class="err" role="alert">${state.error}</p>
       </form>
     </main>
     <footer><button class="primary" type="submit" form="setup">Start game</button></footer>
   </div>`;
 }
 
+/**
+ * The live game: the pot, the players at the table, and the players who left.
+ * @returns {string} HTML
+ */
 function liveScreen() {
-  const g = G(), active = playing(g), gone = g.players.filter(p => p.left);
-  const rows = active.map(p => {
-    const tags = g.ledger[p.id].map(e => `<span class="tag">${e.type} ${short(e.amount)} ${g.chips.filter(c => e.chips[c.id]).map(c => chip(c, 'dot')).join('')}</span>`).join('');
-    return `<li><button class="row ${S.lastRebuy === p.id ? 'hl' : ''}" data-do="player" data-id="${p.id}">
-      ${avatar(p)}
-      <span class="grow"><strong>${p.name}${p.id === g.banker ? ' <small>· Banker</small>' : ''}</strong><span class="tags">${tags}</span></span>
-      <span class="amt">${money(paidIn(g, p.id))}</span>${icon('right', 16, 'rgba(255,255,255,.5)')}
-    </button></li>`;
-  }).join('');
-  const goneRows = gone.map(p => {
-    const out = worth(g, g.counts[p.id]);
-    const status = !out ? 'no chips left' : g.paid[p.id] ? `paid ${money(out)}` : `owed ${money(out)}`;
-    return `<li><button class="row gone" data-do="player" data-id="${p.id}">
-      ${avatar(p)}
-      <span class="grow"><strong>${p.name}</strong><small>Left at ${p.left} · ${status}</small></span>
-      <span class="amt">${money(paidIn(g, p.id))}</span>${icon('right', 16, 'rgba(255,255,255,.5)')}
-    </button></li>`;
-  }).join('');
-  const goneList = gone.length ? `<section aria-labelledby="gone-h">
-        <div class="label-row"><h2 class="label" id="gone-h">Left the game</h2><span>${gone.length}</span></div>
-        <ul class="list">${goneRows}</ul>
+  const game = currentGame(), playing = activePlayers(game), gone = game.players.filter(player => player.left);
+  const goneSection = gone.length ? `<section aria-labelledby="gone-h">
+        <header class="label-row"><h2 class="label" id="gone-h">Left the game</h2><span>${gone.length}</span></header>
+        <ul class="list">${each(gone, player => leftPlayerRow(game, player))}</ul>
       </section>` : '';
   return `<div class="screen">
     <main>
       <header class="top">
-        <button class="back" data-do="home">${icon('left')}Games</button>
-        <nav aria-label="Game tools">
-          <button class="icon" data-do="help" aria-label="How ChipIn works">${icon('help', 18)}</button>
-          <button class="icon" data-do="addplayer" aria-label="Add a player">${icon('user', 17)}</button>
-        </nav>
+        <button class="back" data-do="goHome">${icon('left')}Games</button>
+        <div class="tools">
+          <button class="icon" data-do="openHelp" aria-label="How ChipIn works">${icon('help', 18)}</button>
+          <button class="icon" data-do="openAddPlayer" aria-label="Add a player">${icon('user', 17)}</button>
+        </div>
       </header>
-      <div><h1>${g.name}</h1><p class="meta">${banker(g).name} is the banker · ${short(g.buyIn)} buy-in · started ${g.started}</p></div>
-      <section class="card" aria-label="Pot">
-        <p class="muted" style="font-size:14px">In the pot</p>
-        <p class="potnum">${money(pot(g))}</p>
+      <hgroup><h1>${game.name}</h1><p class="meta">${bankerOf(game).name} is the banker · ${moneyShort(game.buyIn)} buy-in · started ${timeTag(game.started, game.startedAt)}</p></hgroup>
+      <section class="card" aria-labelledby="pot-h">
+        <h2 id="pot-h">In the pot</h2>
+        <p class="potnum">${money(potTotal(game))}</p>
         <div class="two">
-          <button class="outline sm" data-do="rebuy">Add a rebuy</button>
-          <button class="secondary sm" data-do="values">Chip values</button>
+          <button class="outline sm" data-do="openRebuy">Add a rebuy</button>
+          <button class="secondary sm" data-do="showChipValues">Chip values</button>
         </div>
       </section>
       <section aria-labelledby="players-h">
-        <div class="label-row"><h2 class="label" id="players-h">Players</h2><span>${active.length}</span></div>
-        <ul class="list">${rows}</ul>
+        <header class="label-row"><h2 class="label" id="players-h">Players</h2><span>${playing.length}</span></header>
+        <ul class="list">${each(playing, player => playerRow(game, player))}</ul>
       </section>
-      ${goneList}
+      ${goneSection}
     </main>
-    <footer><button class="primary" data-do="cashout">Cash out ${icon('arrow')}</button></footer>
+    <footer><button class="primary" data-do="startCashOut">Cash out ${icon('arrow')}</button></footer>
   </div>`;
 }
 
-function cashScreen() {
-  const g = G(), c = counted(g), p = pot(g), diff = c - p, all = g.players.length;
-  const done = g.players.filter(pl => g.counts[pl.id]), todo = g.players.filter(pl => !g.counts[pl.id]);
-  let state = '', note;
+/**
+ * A player at the table: their buy-in and rebuys as tags, and their total in. Tapping opens their details.
+ * @param {Game} game
+ * @param {Player} player
+ * @returns {string} HTML
+ */
+function playerRow(game, player) {
+  const tags = each(game.ledger[player.id], entry =>
+    `<span class="tag">${entry.type} ${moneyShort(entry.amount)} ${each(game.chips.filter(chip => entry.chips[chip.id]), chip => drawChip(chip, 'dot'))}</span>`);
+  const bankerTag = player.id === game.banker ? ' <small>· Banker</small>' : '';
+  return `<li><button class="row ${state.justRebought === player.id ? 'hl' : ''}" data-do="openPlayer" data-id="${player.id}">
+      ${avatar(player)}
+      <span class="grow"><strong>${player.name}${bankerTag}</strong><span class="tags">${tags}</span></span>
+      <span class="amt">${money(paidIn(game, player.id))}</span>${CHEVRON}
+    </button></li>`;
+}
+
+/**
+ * A player who left mid-game: when, and whether they've been paid.
+ * @param {Game} game
+ * @param {Player} player
+ * @returns {string} HTML
+ */
+function leftPlayerRow(game, player) {
+  const out = worth(game, game.counts[player.id]);
+  const status = !out ? 'no chips left' : game.paid[player.id] ? `paid ${money(out)}` : `owed ${money(out)}`;
+  return `<li><button class="row gone" data-do="openPlayer" data-id="${player.id}">
+      ${avatar(player)}
+      <span class="grow"><strong>${player.name}</strong><small>Left at ${timeTag(player.left, player.leftAt)} · ${status}</small></span>
+      <span class="amt">${money(paidIn(game, player.id))}</span>${CHEVRON}
+    </button></li>`;
+}
+
+/**
+ * Cash out: count everyone's chips. Results open once everyone's counted and the total matches the pot.
+ * @returns {string} HTML
+ */
+function cashOutScreen() {
+  const game = currentGame(), counted = countedTotal(game), pot = potTotal(game), diff = counted - pot, all = game.players.length;
+  const done = game.players.filter(player => game.counts[player.id]), todo = game.players.filter(player => !game.counts[player.id]);
+
+  // The tally card: how far the count has got, and whether it matches the pot
+  let tally = '', note;
   if (todo.length) note = `${done.length} of ${all} players counted · totals check once everyone's in`;
-  else if (diff === 0) { state = 'ok'; note = `${icon('tick', 14)}All ${all} players counted · totals match`; }
-  else { state = 'off'; note = `${icon('warn', 14)}${money(Math.abs(diff))} ${diff < 0 ? 'short' : 'over'} · tap an amount to recount`; }
-  const todoRows = todo.map(pl => `<li><button class="row" data-do="count" data-id="${pl.id}" aria-label="Count ${pl.name}'s chips">
-      ${avatar(pl)}<span class="grow"><strong>${pl.name}</strong><small>Not counted yet</small></span><span class="count">Count</span>
-    </button></li>`).join('');
-  const doneRows = done.map(pl => {
-    const value = money(worth(g, g.counts[pl.id])), at = g.countedAt && g.countedAt[pl.id];
-    const sub = pl.left ? `Left at ${pl.left}${g.paid[pl.id] ? ' · paid' : ''}` : at ? `Counted ${since(at)}` : 'Counted';
-    const inner = `${avatar(pl)}<span class="grow"><strong>${pl.name}</strong><small>${sub}</small></span><span class="amt">${value}</span>`;
-    // Someone who left and was already paid keeps their count; changing it now would throw off what they got.
-    return pl.left && g.paid[pl.id] ? `<li><div class="row">${inner}</div></li>`
-      : `<li><button class="row" data-do="count" data-id="${pl.id}" aria-label="Recount ${pl.name}'s chips, now ${value}">${inner}</button></li>`;
-  }).join('');
+  else if (diff === 0) { tally = 'ok'; note = `${icon('tick', 14)}All ${all} players counted · totals match`; }
+  else { tally = 'off'; note = `${icon('warn', 14)}${money(Math.abs(diff))} ${diff < 0 ? 'short' : 'over'} · tap an amount to recount`; }
+
   const ready = !todo.length && diff === 0;
-  const label = todo.length ? `Count ${todo.length} more to see results` : diff ? 'Totals need to match first' : 'See results';
+  const nextLabel = todo.length ? `Count ${todo.length} more to see results` : diff ? 'Totals need to match first' : 'See results';
+  const todoSection = todo.length ? `<section aria-labelledby="todo-h"><h2 class="label label-row" id="todo-h">To count</h2><ul class="list inset">${each(todo, uncountedRow)}</ul></section>` : '';
+  const doneSection = done.length ? `<section aria-labelledby="done-h"><h2 class="label label-row" id="done-h">Counted</h2><ul class="list inset">${each(done, player => countedRow(game, player))}</ul></section>` : '';
   return `<div class="screen">
     <main>
-      <header class="top"><button class="back" data-do="tolive">${icon('left')}Live game</button></header>
-      <div><h1>Cash out</h1><p class="meta">Count everyone's chips by color</p></div>
-      <section class="tally ${state}" aria-label="Counted so far">
-        <p><strong>${money(c)}</strong> of ${money(p)} in the pot</p>
-        <progress max="${p}" value="${Math.min(c, p)}" aria-label="Counted so far"></progress>
-        <p class="note" ${state ? 'role="status"' : ''}>${note}</p>
+      <header class="top"><button class="back" data-do="backToGame">${icon('left')}Live game</button></header>
+      <hgroup><h1>Cash out</h1><p class="meta">Count everyone's chips by color</p></hgroup>
+      <section class="tally ${tally}" aria-label="Counted so far">
+        <p><strong>${money(counted)}</strong> of ${money(pot)} in the pot</p>
+        <progress max="${pot}" value="${Math.min(counted, pot)}" aria-label="Counted so far"></progress>
+        <p class="note" ${tally ? 'role="status"' : ''}>${note}</p>
       </section>
-      ${todo.length ? `<section aria-labelledby="todo-h"><h2 class="label label-row" id="todo-h">To count</h2><ul class="list inset">${todoRows}</ul></section>` : ''}
-      ${done.length ? `<section aria-labelledby="done-h"><h2 class="label label-row" id="done-h">Counted</h2><ul class="list inset">${doneRows}</ul></section>` : ''}
+      ${todoSection}
+      ${doneSection}
     </main>
-    <footer><button class="primary" data-do="results" ${ready ? '' : 'aria-disabled="true"'}>${label}</button></footer>
+    <footer><button class="primary" data-do="showResults" ${ready ? '' : 'aria-disabled="true"'}>${nextLabel}</button></footer>
   </div>`;
 }
 
+/**
+ * A player whose chips haven't been counted yet.
+ * @param {Player} player
+ * @returns {string} HTML
+ */
+function uncountedRow(player) {
+  return `<li><button class="row" data-do="openCount" data-id="${player.id}" aria-label="Count ${player.name}'s chips">
+      ${avatar(player)}<span class="grow"><strong>${player.name}</strong><small>Not counted yet</small></span><span class="count">Count</span>
+    </button></li>`;
+}
+
+/**
+ * A player whose chips are counted. Tapping recounts, except for someone who left and was already paid:
+ * changing their count now would throw off what they got.
+ * @param {Game} game
+ * @param {Player} player
+ * @returns {string} HTML
+ */
+function countedRow(game, player) {
+  const value = money(worth(game, game.counts[player.id])), at = game.countedAt && game.countedAt[player.id];
+  const sub = player.left ? `Left at ${timeTag(player.left, player.leftAt)}${game.paid[player.id] ? ' · paid' : ''}`
+    : at ? `Counted ${timeTag(sinceText(at), at)}` : 'Counted';
+  const inner = `${avatar(player)}<span class="grow"><strong>${player.name}</strong><small>${sub}</small></span><span class="amt">${value}</span>`;
+  if (player.left && game.paid[player.id]) return `<li><div class="row">${inner}</div></li>`;
+  return `<li><button class="row" data-do="openCount" data-id="${player.id}" aria-label="Recount ${player.name}'s chips, now ${value}">${inner}</button></li>`;
+}
+
+/**
+ * Results: who's up and down, and the banker's payouts.
+ * @returns {string} HTML
+ */
 function resultsScreen() {
-  const g = G(), b = banker(g), others = g.players.filter(p => p.id !== g.banker);
-  const owed = p => worth(g, g.counts[p.id]);
-  const n = others.filter(p => g.paid[p.id] || !owed(p)).length;   // no chips left means nothing to pay
-  const rows = others.map(p => {
-    const value = owed(p), net = value - paidIn(g, p.id);
-    const how = net === 0 ? 'Even' : (net > 0 ? 'Up ' : 'Down ') + money(Math.abs(net));
-    const trend = net === 0 ? '' : net > 0 ? 'up' : 'down';   // color backs up the Up/Down label
-    const action = g.paid[p.id] ? '<span class="paid">Paid</span>'
-      : value ? `<button class="pay" data-do="pay" data-id="${p.id}">Pay</button>`
-      : '<span class="nil">Nothing owed</span>';
-    return `<li class="row">${avatar(p)}<span class="grow"><strong>${p.name}</strong><small class="${trend}">${how}</small></span><span class="amt">${money(value)}</span><span class="act">${action}</span></li>`;
-  }).join('');
+  const game = currentGame(), banker = bankerOf(game), others = game.players.filter(player => player.id !== game.banker);
+  const settled = others.filter(player => game.paid[player.id] || !worth(game, game.counts[player.id])).length;   // no chips left: nothing to pay
   return `<div class="screen">
     <main>
-      <header class="top"><button class="back" data-do="tocash">${icon('left')}Cash out</button><button class="icon" data-do="help" aria-label="How payouts work">${icon('help', 18)}</button></header>
-      <div><h1>Results</h1><p class="meta">${g.name} · ${g.date} · ${b.name} is the banker</p></div>
-      <div class="banner good">${icon('check', 22, 'var(--teal)')}<span><strong>Everything adds up</strong><small>${money(pot(g))} in · ${money(counted(g))} out</small></span></div>
+      <header class="top"><button class="back" data-do="backToCashOut">${icon('left')}Cash out</button><button class="icon" data-do="openHelp" aria-label="How payouts work">${icon('help', 18)}</button></header>
+      <hgroup><h1>Results</h1><p class="meta">${game.name} · ${timeTag(game.date, game.startedAt)} · ${banker.name} is the banker</p></hgroup>
+      <p class="banner good">${icon('check', 22, 'var(--teal)')}<span><strong>Everything adds up</strong><small>${money(potTotal(game))} in · ${money(countedTotal(game))} out</small></span></p>
       <section aria-labelledby="pay-h">
-        <div class="label-row"><h2 class="label" id="pay-h">${b.name} pays out</h2><span>${n} of ${others.length} settled</span></div>
-        <ul class="list">${rows}
-          <li class="row">${avatar(b)}<span class="grow"><strong class="muted">${b.name} (you) keeps</strong></span><span class="amt muted">${money(worth(g, g.counts[b.id]))}</span><span class="act"></span></li>
+        <header class="label-row"><h2 class="label" id="pay-h">${banker.name} pays out</h2><span>${settled} of ${others.length} settled</span></header>
+        <ul class="list">${each(others, player => payoutRow(game, player))}
+          <li class="row keeps">${avatar(banker)}<span class="grow"><strong class="muted">${banker.name} (you) keeps</strong></span><span class="amt muted">${money(worth(game, game.counts[banker.id]))}</span></li>
         </ul>
       </section>
-      <button class="link" data-do="help">How do payouts work?</button>
+      <button class="link" data-do="openHelp">How do payouts work?</button>
     </main>
-    <footer><button class="primary" data-do="done">Done</button></footer>
+    <footer><button class="primary" data-do="finishGame">Done</button></footer>
   </div>`;
 }
 
-// Stand-in for the Venmo app. It keeps its own look on purpose, since it stands in for another app.
-function venmoScreen() {
-  const g = G(), p = player(g, S.payId), value = worth(g, g.counts[p.id]);
-  return `<div class="venmo">
-    <header>Venmo<p>Demo: no real money moves.</p></header>
-    <main>
-      <section><p style="font-size:13px;color:#666">Pay ${p.venmo ? '@' + p.venmo : p.name}</p><p class="big">${money(value)}</p><p style="font-size:14px;color:#444">ChipIn · ${g.name}</p></section>
-      <button class="vbtn" data-do="vpay">Pay ${money(value)}</button>
-      <button class="vbtn ghost" data-do="vcancel">Cancel</button>
-    </main>
-  </div>`;
+/**
+ * A player in the payouts: up or down, what they're owed, and Pay (or Paid, which can be undone).
+ * @param {Game} game
+ * @param {Player} player
+ * @returns {string} HTML
+ */
+function payoutRow(game, player) {
+  const value = worth(game, game.counts[player.id]), net = value - paidIn(game, player.id);
+  const result = net === 0 ? 'Even' : (net > 0 ? 'Up ' : 'Down ') + money(Math.abs(net));
+  const trend = net === 0 ? '' : net > 0 ? 'up' : 'down';   // the color backs up the Up/Down words
+  const action = game.paid[player.id] ? `<button class="paid" data-do="askUnpay" data-id="${player.id}" aria-label="Paid: mark ${player.name} as unpaid">Paid</button>`
+    : value ? `<button class="pay" data-do="openPay" data-id="${player.id}">Pay</button>`
+    : '<span class="nil">Nothing owed</span>';
+  return `<li class="row">${avatar(player)}<span class="grow"><strong>${player.name}</strong><small class="${trend}">${result}</small></span><span class="amt">${money(value)}</span><span class="act">${action}</span></li>`;
 }
 
-/* ---------- sheets ---------- */
-const sheetHead = (title, sub = '') => `<header class="sheet-head"><div><h2 id="sheet-title">${title}</h2>${sub ? `<p>${sub}</p>` : ''}</div><button class="x" data-do="close" aria-label="Close">${icon('x', 16)}</button></header>`;
-const tokens = (g, mix) => `<span class="tokens">${g.chips.filter(c => mix[c.id]).map(c => `<span class="token">${chip(c, 'dot')} ×${mix[c.id]}</span>`).join('')}</span>`;
-const stepRow = (c, n, action, highlight) => `<li class="crow ${highlight && n ? 'on' : ''}">
-    ${chip(c)}<span class="grow"><strong>${c.name} chips</strong><small>${money(c.value)} each</small></span>
+/* ========== sheets ==========
+   Sheets slide up over the screen (a modal <dialog>). Each returns its contents, starting with sheetHead(). */
+
+/**
+ * A sheet's title, optional subtitle, and Close button. (A <div>, not a <header>: inside a dialog, a header would
+ * count as a second page banner for screen readers.)
+ * @param {string} title
+ * @param {string} [sub]
+ * @returns {string} HTML
+ */
+function sheetHead(title, sub = '') {
+  return `<div class="sheet-head"><hgroup><h2 id="sheet-title">${title}</h2>${sub ? `<p>${sub}</p>` : ''}</hgroup><button class="x" data-do="closeSheet" aria-label="Close">${icon('x', 16)}</button></div>`;
+}
+
+/**
+ * The chips in a mix as a list: ● ×10 ● ×4 …
+ * @param {Game} game
+ * @param {Mix} mix
+ * @returns {string} HTML
+ */
+function chipTokens(game, mix) {
+  const tokens = each(game.chips.filter(chip => mix[chip.id]), chip => `<li class="token">${drawChip(chip, 'dot', true)} ×${mix[chip.id]}</li>`);
+  return `<ul class="tokens">${tokens}</ul>`;
+}
+
+/**
+ * Pick one from a few: a group of radioOption()s, drawn as tiles, rows or a switch (see "pick one" in styles.css).
+ * @param {string} legend  What's being picked, for screen readers
+ * @param {'tiles'|'picklist'|'seg'} cls  How it's drawn
+ * @param {string} options  HTML
+ * @returns {string} HTML
+ */
+function radioGroup(legend, cls, options) {
+  return `<fieldset class="choices"><legend class="sr-only">${legend}</legend><div class="${cls}">${options}</div></fieldset>`;
+}
+
+/**
+ * One radio button with its label. The radio covers the whole label, so the label is what you see and tap.
+ * @param {Object} option
+ * @param {string} option.cls    The label's class ('tile', 'row', or '' in the switch)
+ * @param {string} option.group  The radio group's name; also the start of the radio's id, which keeps its focus across renders
+ * @param {string} option.value
+ * @param {boolean} option.checked
+ * @param {string} option.action  The action picking it runs (data-act), with { value }
+ * @param {string} option.label   HTML
+ * @returns {string} HTML
+ */
+function radioOption({ cls, group, value, checked, action, label }) {
+  return `<label class="${cls}"><input type="radio" name="${group}" id="${group}-${value}" value="${value}" data-act="${action}" ${checked ? 'checked' : ''}>${label}</label>`;
+}
+
+/**
+ * A chip with − and + buttons and its count, for counting chips (Count, Remove) and choosing them (Add a rebuy).
+ * @param {Chip} chip
+ * @param {number} count
+ * @param {string} action  The action − and + run, with { chip: chip id, delta: '-1' or '1' }
+ * @param {boolean} highlight  Outline the row when the count isn't 0
+ * @returns {string} HTML
+ */
+function chipStepper(chip, count, action, highlight) {
+  return `<li class="crow ${highlight && count ? 'on' : ''}">
+    ${drawChip(chip)}<span class="grow"><strong>${chip.name} chips</strong><small>${money(chip.value)} each</small></span>
     <span class="step">
-      <button data-do="${action}-" data-k="${c.id}" aria-label="One less ${c.name}">${icon('minus', 14)}</button>
-      <output aria-label="${c.name} chips">${n}</output>
-      <button data-do="${action}+" data-k="${c.id}" aria-label="One more ${c.name}">${icon('plus', 14)}</button>
+      <button data-do="${action}" data-chip="${chip.id}" data-delta="-1" aria-label="One less ${chip.name}">${icon('minus', 14)}</button>
+      <output aria-label="${chip.name} chips">${count}</output>
+      <button data-do="${action}" data-chip="${chip.id}" data-delta="1" aria-label="One more ${chip.name}">${icon('plus', 14)}</button>
     </span></li>`;
-// Shared by the Count sheet (cash out) and the Remove sheet (leaving mid-game).
-const countBody = (g, p, sel) => `<ul class="list">${g.chips.map(c => stepRow(c, sel[c.id] || 0, 'ct', false)).join('')}</ul>
-  <div class="split"><div><p>${p.name}'s total</p><p class="muted" style="font-size:13px">${chipCount(sel)}</p></div><p class="big">${money(worth(g, sel))}</p></div>`;
+}
 
-// Live check under the chip editor: do the buy-in chips add up to the buy-in?
-function mixSum(d) {
-  const total = mixWorth(d), buyIn = +d.buyIn;
+/**
+ * Counting someone's chips: a stepper per chip, then their total. Shared by the Count and Remove sheets.
+ * @param {Game} game
+ * @param {Player} player
+ * @param {Mix} chips  Counted so far
+ * @returns {string} HTML
+ */
+function countingBody(game, player, chips) {
+  return `<ul class="list">${each(game.chips, chip => chipStepper(chip, chips[chip.id] || 0, 'stepCountChip', false))}</ul>
+  <div class="split"><div><p>${player.name}'s total</p><p class="sub">${chipCountText(chips)}</p></div><output class="big">${money(worth(game, chips))}</output></div>`;
+}
+
+/**
+ * The live check under the chip editor: do one buy-in's chips add up to the buy-in?
+ * @param {ChipEditorDraft} draft
+ * @returns {string} HTML
+ */
+function mixCheck(draft) {
+  const total = draftMixWorth(draft), buyIn = +draft.buyIn;
   if (!(buyIn > 0)) return '<span class="sum-off">Put in a buy-in amount above $0.</span>';
   return total === buyIn
-    ? `<span class="sum-ok">${icon('tick', 14)}A ${short(buyIn)} buy-in gets ${money(total)} in chips</span>`
+    ? `<span class="sum-ok">${icon('tick', 14)}A ${moneyShort(buyIn)} buy-in gets ${money(total)} in chips</span>`
     : `<span class="sum-off">Buy-in chips add up to ${money(total)}. They need to make ${money(buyIn)}.</span>`;
 }
-// Shared by the New game screen and the Edit chip values sheet.
-function chipEditor(d) {
-  const rows = d.chips.map((c, i) => `<li class="editrow">
-      <input type="color" id="c-color-${i}" value="${c.color}" data-bind="draft.chips.${i}.color" aria-label="Chip ${i + 1} color">
-      <input id="c-name-${i}" value="${c.name}" data-bind="draft.chips.${i}.name" aria-label="Chip ${i + 1} name">
-      <input id="c-value-${i}" value="${c.dollars}" inputmode="decimal" data-bind="draft.chips.${i}.dollars" data-sum aria-label="Chip ${i + 1} value in dollars">
-      <input id="c-mix-${i}" type="number" min="0" value="${d.mix[c.id] || 0}" data-bind="draft.mix.${c.id}" data-sum aria-label="Chip ${i + 1} count per buy-in">
-      <button type="button" class="x" data-do="dropchip" data-i="${i}" aria-label="Remove chip ${i + 1}">${icon('x', 14)}</button>
-    </li>`).join('');
+
+/**
+ * The chip editor: a table with a row per chip (color, name, value, how many per buy-in), then the live check.
+ * Shared by the New game screen and the Edit chip values sheet. Each field keeps its own label, since column
+ * headings don't name fields.
+ * @param {ChipEditorDraft} draft
+ * @returns {string} HTML
+ */
+function chipEditor(draft) {
+  const rows = each(draft.chips, (chip, i) => `<tr class="editrow">
+      <td><input type="color" id="c-color-${i}" value="${chip.color}" data-bind="draft.chips.${i}.color" aria-label="Chip ${i + 1} color"></td>
+      <td><input id="c-name-${i}" value="${chip.name}" data-bind="draft.chips.${i}.name" aria-label="Chip ${i + 1} name"></td>
+      <td><input id="c-value-${i}" value="${chip.dollars}" inputmode="decimal" data-bind="draft.chips.${i}.dollars" data-sum aria-label="Chip ${i + 1} value in dollars"></td>
+      <td><input id="c-mix-${i}" type="number" min="0" value="${draft.mix[chip.id] || 0}" data-bind="draft.mix.${chip.id}" data-sum aria-label="Chip ${i + 1} count per buy-in"></td>
+      <td><button type="button" class="x" data-do="removeChip" data-index="${i}" aria-label="Remove chip ${i + 1}">${icon('x', 14)}</button></td>
+    </tr>`);
   return `<div class="chipedit">
-      <div class="cols" aria-hidden="true"><span>Color</span><span>Name</span><span>Value ($)</span><span>Per buy-in</span></div>
-      <ul class="list">${rows}</ul>
-      <p class="mixsum" id="mix-sum" aria-live="polite">${mixSum(d)}</p>
-      <button type="button" class="link" data-do="addchip">+ Add a chip</button>
+      <table class="chiptable">
+        <colgroup><col class="c-color"><col><col class="c-value"><col class="c-mix"><col class="c-x"></colgroup>
+        <thead><tr class="cols"><th scope="col">Color</th><th scope="col">Name</th><th scope="col">Value ($)</th><th scope="col">Per buy-in</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <output class="mixsum" id="mix-sum">${mixCheck(draft)}</output>
+      <button type="button" class="link" data-do="addChip">+ Add a chip</button>
     </div>`;
 }
 
+/** The sheets, by state.sheet. Each returns the sheet's contents. */
 const SHEETS = {
-  values() {
-    const g = G();
-    return sheetHead('Chip values', `${banker(g).name} set these for this game`) +
-      `<ul class="list">${g.chips.map(c => `<li class="crow" style="padding:13px 14px">${chip(c)}<span class="grow"><strong>${c.name} chip</strong></span><span class="amt">${money(c.value)}</span></li>`).join('')}</ul>
-      <div class="panel"><p class="muted" style="font-size:13px">A ${short(g.buyIn)} buy-in gets you</p>${tokens(g, g.mix)}</div>
-      <button class="secondary" data-do="editvalues">Edit values</button>`;
+  /** What each chip is worth, and what a buy-in gets you. */
+  chipValues() {
+    const game = currentGame();
+    const values = each(game.chips, chip => `<div class="crow"><dt class="grow">${drawChip(chip)}<strong>${chip.name} chip</strong></dt><dd class="amt">${money(chip.value)}</dd></div>`);
+    return sheetHead('Chip values', `${bankerOf(game).name} set these for this game`) +
+      `<dl class="list values">${values}</dl>
+      <div class="panel"><p class="sub">A ${moneyShort(game.buyIn)} buy-in gets you</p>${chipTokens(game, game.mix)}</div>
+      <button class="secondary" data-do="editChipValues">Edit values</button>`;
   },
-  edit() {
+
+  /** Change this game's chips (state.draft is a ChipEditorDraft). */
+  editChips() {
     return sheetHead('Edit chip values', 'Only changes this game') +
-      `<form class="form" id="chipform" data-submit="savechips">
-        ${chipEditor(S.draft)}
-        <p class="err" role="alert">${S.err}</p>
+      `<form class="form" id="chipform" data-submit="saveChips">
+        ${chipEditor(state.draft)}
+        <p class="err" role="alert">${state.error}</p>
         <button class="primary" type="submit">Save</button>
       </form>`;
   },
+
+  /** Who's rebuying, and for which chips: the usual buy-in, or chips they choose. Up to 6 players are tiles; more get a search. */
   rebuy() {
-    const g = G(), r = S.rebuy, p = r.pid && player(g, r.pid), active = playing(g);
-    const amount = r.mode === 'standard' ? g.buyIn : worth(g, r.sel);
+    const game = currentGame(), rebuy = state.rebuy, playing = activePlayers(game);
+    const player = rebuy.playerId && findPlayer(game, rebuy.playerId);
+    const amount = rebuy.mode === 'standard' ? game.buyIn : worth(game, rebuy.chips);
+    const pickPlayer = (cls, p, label) => radioOption({ cls, group: 'rb-player', value: p.id, checked: rebuy.playerId === p.id, action: 'pickRebuyPlayer', label });
+
     let picker;
-    if (active.length <= 6) {
-      picker = `<div class="tiles" role="group" aria-label="Player">${active.map(pl => `<button class="tile" data-do="pick" data-id="${pl.id}" aria-pressed="${r.pid === pl.id}">${avatar(pl)}${pl.name}</button>`).join('')}</div>`;
+    if (playing.length <= 6) {
+      picker = radioGroup('Player', 'tiles', each(playing, p => pickPlayer('tile', p, avatar(p) + p.name)));
     } else {
-      const q = S.q.toLowerCase(), list = active.filter(pl => pl.name.toLowerCase().includes(q));
-      picker = `<input type="search" id="rb-search" placeholder="Find a player" aria-label="Find a player" value="${S.q}" data-bind="q" data-live>
-        <ul class="list picklist" role="group" aria-label="Player">${list.map(pl => `<li><button class="row" data-do="pick" data-id="${pl.id}" aria-pressed="${r.pid === pl.id}">${avatar(pl)}<span class="grow"><strong>${pl.name}</strong></span></button></li>`).join('') || '<li class="muted">No one by that name.</li>'}</ul>`;
+      const search = state.playerSearch.toLowerCase(), found = playing.filter(p => p.name.toLowerCase().includes(search));
+      const rows = each(found, p => `<li>${pickPlayer('row', p, `${avatar(p)}<span class="grow"><strong>${p.name}</strong></span>`)}</li>`) || '<li class="muted">No one by that name.</li>';
+      picker = `<input type="search" id="rb-search" placeholder="Find a player" aria-label="Find a player" value="${state.playerSearch}" data-bind="playerSearch" data-live>` +
+        radioGroup('Player', 'picklist', `<ul class="list">${rows}</ul>`);
     }
-    const seg = `<div class="seg" role="group" aria-label="Chip mix">
-      <button data-do="mode" data-m="standard" aria-pressed="${r.mode === 'standard'}">Standard mix</button>
-      <button data-do="mode" data-m="choose" aria-pressed="${r.mode === 'choose'}">Choose chips</button></div>`;
-    const body = r.mode === 'standard'
-      ? `<div class="panel"><p class="muted" style="font-size:13px">One ${short(g.buyIn)} buy-in</p>${tokens(g, g.mix)}</div>`
-      : `<ul class="list">${g.chips.map(c => stepRow(c, r.sel[c.id] || 0, 'rb', true)).join('')}</ul>
-         <p class="split" style="font-size:14px"><span class="muted">${chipCount(r.sel)}</span><strong>Total ${money(worth(g, r.sel))}</strong></p>`;
-    const ok = p && amount > 0;
-    const button = ok
-      ? `<button class="primary" data-do="addrebuy">Add ${short(amount)} rebuy for ${p.name}</button>`
-      : `<button class="primary" data-do="addrebuy" aria-disabled="true">${p ? 'Add some chips first' : 'Pick a player first'}</button>`;
-    return sheetHead('Add a rebuy', "Who's buying back in?") + picker + seg + body + button;
+
+    const pickMode = (value, label) => radioOption({ cls: '', group: 'rb-mode', value, checked: rebuy.mode === value, action: 'pickRebuyMix', label });
+    const modeSwitch = radioGroup('Chip mix', 'seg', pickMode('standard', 'Standard mix') + pickMode('choose', 'Choose chips'));
+
+    const chips = rebuy.mode === 'standard'
+      ? `<div class="panel"><p class="sub">One ${moneyShort(game.buyIn)} buy-in</p>${chipTokens(game, game.mix)}</div>`
+      : `<ul class="list">${each(game.chips, chip => chipStepper(chip, rebuy.chips[chip.id] || 0, 'stepRebuyChip', true))}</ul>
+         <p class="split total"><span class="muted">${chipCountText(rebuy.chips)}</span><output>Total ${money(worth(game, rebuy.chips))}</output></p>`;
+
+    const button = player && amount > 0
+      ? `<button class="primary" data-do="addRebuy">Add ${moneyShort(amount)} rebuy for ${player.name}</button>`
+      : `<button class="primary" data-do="addRebuy" aria-disabled="true">${player ? 'Add some chips first' : 'Pick a player first'}</button>`;
+    return sheetHead('Add a rebuy', "Who's buying back in?") + picker + modeSwitch + chips + button;
   },
+
+  /** A player's details: what they put in, and what can be done with them (rebuy, remove, pay, bring back). */
   player() {
-    const g = G(), p = player(g, S.playerId), out = p.left ? worth(g, g.counts[p.id]) : 0;
-    const lines = g.ledger[p.id].map(e => `<div><dt>${e.type}</dt><dd><span class="tokens" style="margin:0;gap:6px;display:inline-flex">${g.chips.filter(c => e.chips[c.id]).map(c => chip(c, 'dot')).join('')}</span> <span class="amt">${money(e.amount)}</span></dd></div>`).join('');
-    const sub = [p.id === g.banker && 'Banker', p.left && `Left at ${p.left}`, p.venmo && '@' + p.venmo].filter(Boolean).join(' · ');
+    const game = currentGame(), player = findPlayer(game, state.playerId);
+    const out = player.left ? worth(game, game.counts[player.id]) : 0;
+    const sub = [player.id === game.banker && 'Banker', player.left && `Left at ${timeTag(player.left, player.leftAt)}`].filter(Boolean).join(' · ');
+    const ledger = each(game.ledger[player.id], entry =>
+      `<div><dt>${entry.type}</dt><dd><span class="dots">${each(game.chips.filter(chip => entry.chips[chip.id]), chip => drawChip(chip, 'dot'))}</span> <span class="amt">${money(entry.amount)}</span></dd></div>`);
+    const cashedOut = player.left ? `<div><dt>Cashed out</dt><dd class="amt">${money(out)}</dd></div>` : '';
+
     let actions;
-    if (p.left) {
+    if (player.left && game.paid[player.id]) {
       // Once they're paid, bringing them back would undo a payout that already happened.
-      actions = g.paid[p.id] ? `<p class="hint">Already paid. To play again, add them as a new player.</p>`
-        : (out ? `<button class="primary teal" data-do="pay" data-id="${p.id}">Pay ${p.name} ${money(out)}</button>` : '') +
-          `<button class="secondary" data-do="rejoin" data-id="${p.id}">Put ${p.name} back in the game</button>`;
+      actions = `<button class="secondary" data-do="askUnpay" data-id="${player.id}">Mark ${player.name} as unpaid</button>
+          <p class="hint">Already paid. To play again, add them as a new player.</p>`;
+    } else if (player.left) {
+      actions = (out ? `<button class="primary teal" data-do="openPay" data-id="${player.id}">Pay ${player.name} ${money(out)}</button>` : '') +
+        `<button class="secondary" data-do="rejoin" data-id="${player.id}">Put ${player.name} back in the game</button>`;
     } else {
-      actions = `<button class="primary" data-do="rebuyfor" data-id="${p.id}">Add a rebuy for ${p.name}</button>` +
-        (p.id === g.banker ? `<p class="hint">The banker holds the money, so they stay in until the end.</p>`
-          : `<button class="secondary" data-do="remove" data-id="${p.id}">Remove ${p.name} from the game</button>`);
+      actions = `<button class="primary" data-do="openRebuy" data-id="${player.id}">Add a rebuy for ${player.name}</button>` +
+        (player.id === game.banker ? '<p class="hint">The banker holds the money, so they stay in until the end.</p>'
+          : `<button class="secondary" data-do="openRemove" data-id="${player.id}">Remove ${player.name} from the game</button>`);
     }
-    return sheetHead(p.name, sub) +
-      `<dl class="details">${lines}<div style="border-top:1px solid var(--line)"><dt><strong style="color:var(--fg)">Total in</strong></dt><dd class="amt">${money(paidIn(g, p.id))}</dd></div>${p.left ? `<div><dt>Cashed out</dt><dd class="amt">${money(out)}</dd></div>` : ''}</dl>` +
+    return sheetHead(player.name, sub) +
+      `<dl class="details">${ledger}<div class="total"><dt>Total in</dt><dd class="amt">${money(paidIn(game, player.id))}</dd></div>${cashedOut}</dl>` +
       actions;
   },
+
+  /** Removing a player mid-game: count their chips, and they're paid what those are worth. */
   remove() {
-    const g = G(), p = player(g, S.count.pid), value = worth(g, S.count.sel);
-    return sheetHead(`Remove ${p.name}`, 'Count their chips. They get paid what the chips are worth.') +
-      countBody(g, p, S.count.sel) +
-      `<button class="primary" data-do="removeplayer">${value ? `Remove ${p.name} and pay out ${money(value)}` : `Remove ${p.name}, nothing owed`}</button>`;
+    const game = currentGame(), { playerId, chips } = state.counting, player = findPlayer(game, playerId), value = worth(game, chips);
+    return sheetHead(`Remove ${player.name}`, 'Count their chips. They get paid what the chips are worth.') +
+      countingBody(game, player, chips) +
+      `<button class="primary" data-do="removePlayer">${value ? `Remove ${player.name} and pay out ${money(value)}` : `Remove ${player.name}, nothing owed`}</button>`;
   },
-  addplayer() {
-    const g = G();
-    return sheetHead('Add a player', `They'll start with a ${short(g.buyIn)} buy-in`) +
-      `<form class="form" id="addform" data-submit="saveplayer">
-        <label class="field">Name <input id="p-name" data-bind="draft.name" value="${S.draft.name}" required autocomplete="off"></label>
-        <label class="field">Venmo (optional)<input id="p-venmo" data-bind="draft.venmo" value="${S.draft.venmo}" placeholder="@username" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-        <p class="err" role="alert">${S.err}</p>
+
+  /** Adding a player mid-game, with one buy-in (state.draft is { name }). */
+  addPlayer() {
+    const game = currentGame();
+    return sheetHead('Add a player', `They'll start with a ${moneyShort(game.buyIn)} buy-in`) +
+      `<form class="form" id="addform" data-submit="addPlayer">
+        <label class="field">Name <input id="p-name" data-bind="draft.name" value="${state.draft.name}" required autocomplete="off"></label>
+        <p class="err" role="alert">${state.error}</p>
         <button class="primary" type="submit">Add player</button>
       </form>`;
   },
+
+  /** Cash out: count one player's chips. */
   count() {
-    const g = G(), p = player(g, S.count.pid), sel = S.count.sel;
-    return sheetHead(`Count ${p.name}'s chips`) + countBody(g, p, sel) +
-      `<button class="primary" data-do="savecount">Save ${money(worth(g, sel))} for ${p.name}</button>`;
+    const game = currentGame(), { playerId, chips } = state.counting, player = findPlayer(game, playerId);
+    return sheetHead(`Count ${player.name}'s chips`) + countingBody(game, player, chips) +
+      `<button class="primary" data-do="saveCount">Save ${money(worth(game, chips))} for ${player.name}</button>`;
   },
+
+  /** Paying a player. The banker pays however they like (cash, any payment app); ChipIn just records that it's done. */
   pay() {
-    const g = G(), p = player(g, S.payId), value = worth(g, g.counts[p.id]);
-    // Both ways to pay get the same weight: Venmo, or mark it paid after paying some other way (like cash).
-    return sheetHead(`Pay ${p.name}`, 'What their chips are worth') +
-      `<p class="big">${money(value)}</p>
-      <label class="field">Their Venmo (optional)<input id="pay-venmo" data-bind="draft.venmo" value="${S.draft.venmo}" placeholder="@username" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
-      <dl class="details">
-        <div><dt>From</dt><dd>${banker(g).name} (you)</dd></div>
-        <div><dt>Note</dt><dd>ChipIn · ${g.name}</dd></div>
-      </dl>
-      <div class="two">
-        <button class="primary teal" data-do="venmo">Pay on Venmo</button>
-        <button class="primary teal" data-do="markpaid">Mark as paid</button>
-      </div>
-      <p class="hint">Paid another way, like cash? Tap Mark as paid.</p>`;
+    const game = currentGame(), player = findPlayer(game, state.payeeId);
+    return sheetHead(`Pay ${player.name}`, 'What their chips are worth') +
+      `<p class="big">${money(worth(game, game.counts[player.id]))}</p>
+      <button class="primary teal" data-do="markPaid">Mark as paid</button>
+      <p class="hint">Pay ${player.name}, then tap Mark as paid.</p>`;
   },
+
+  /** Undoing a payment asks first: it's easy to tap by accident, and the money may really have changed hands. */
+  unpay() {
+    const game = currentGame(), player = findPlayer(game, state.payeeId);
+    return sheetHead(`Mark ${player.name} as unpaid?`, `They'll show as owed ${money(worth(game, game.counts[player.id]))} again`) +
+      `<button class="primary" data-do="markUnpaid">Mark as unpaid</button>
+      <button class="secondary" data-do="keepPaid">Keep as paid</button>`;
+  },
+
+  /** How ChipIn works, and poker words for beginners. */
   help() {
     return sheetHead('How ChipIn works') +
       `<ol class="steps">
@@ -454,7 +1078,7 @@ const SHEETS = {
         <li><strong>Rebuy if you run out.</strong> Log it here so the pot stays right.</li>
         <li><strong>Leaving early?</strong> Tap your name and remove yourself. Count your chips and the banker pays you right away.</li>
         <li><strong>Count by color.</strong> At the end, put in how many of each chip you've got. ChipIn does the math.</li>
-        <li><strong>Banker pays out.</strong> Everyone gets what their chips are worth. "Up" or "Down" is how you did vs. what you put in.</li>
+        <li><strong>Banker pays out.</strong> Everyone gets what their chips are worth. "Up" or "Down" is how you did vs. what you put in. Marked someone paid by mistake? Tap Paid to undo it.</li>
       </ol>
       <h3>New to poker?</h3>
       <dl class="gloss">
@@ -466,223 +1090,441 @@ const SHEETS = {
   }
 };
 
-/* ---------- render ---------- */
+/* ========== render ========== */
+
+/** The screens, by state.screen. */
+const SCREENS = { home: homeScreen, setup: setupScreen, live: liveScreen, cashout: cashOutScreen, results: resultsScreen };
+
+/** What the last render drew, to tell what changed. */
+let shownScreen = null, shownSheet = null;
+
+/**
+ * Draws the whole app from state: the current screen, with the toast and the open sheet on top.
+ * Keeps what a redraw would otherwise lose: which field has focus (and the cursor), and how far things are scrolled.
+ */
 function render() {
-  // Keep focus where it was, unless an action asked to focus a new field (S.focus), which then gets its text selected.
-  const fresh = S.focus, focused = fresh || (document.activeElement && document.activeElement.id);
-  S.focus = null;
-  // The screen scrolls, so keep the scroll spot when only part of it changes.
-  const mainTop = S.screen === lastScreen ? app.querySelector('.screen > main')?.scrollTop : 0;
-  const sheetTop = S.sheet && S.sheet === lastSheet ? app.querySelector('.sheet')?.scrollTop : 0;
-  const screens = { home: homeScreen, setup: setupScreen, live: liveScreen, cashout: cashScreen, results: resultsScreen, venmo: venmoScreen };
-  let html = screens[S.screen]();
-  if (S.toast && S.screen !== 'venmo') {
-    html += `<div class="toast" role="status">${icon('check', 18)}<span>${S.toast.text}</span>${S.toast.undo ? '<button data-do="undo">Undo</button>' : ''}</div>`;
+  // Focus stays on the same field (found by id), unless an action asked for one (state.focusId), whose text then
+  // gets selected so typing replaces it.
+  const focusRequested = state.focusId;
+  const focusId = focusRequested || document.activeElement?.id;
+  state.focusId = null;
+  // The screen and sheets scroll: keep the spot when the same one is drawn again.
+  const screenScroll = state.screen === shownScreen ? app.querySelector('.screen > main')?.scrollTop : 0;
+  const sheetScroll = state.sheet && state.sheet === shownSheet ? app.querySelector('.sheet')?.scrollTop : 0;
+  const sheetOpened = state.sheet && state.sheet !== shownSheet;
+
+  let html = SCREENS[state.screen]();
+  if (state.toast) {
+    const undo = state.toast.undo ? '<button data-do="undo">Undo</button>' : '';
+    html += `<div class="toast" role="status">${icon('check', 18)}<span>${state.toast.text}</span>${undo}</div>`;
   }
-  if (S.sheet) {
-    html += `<div class="scrim" data-do="close"></div>
-      <dialog open class="sheet ${S.sheet !== lastSheet ? 'anim' : ''}" aria-labelledby="sheet-title">${SHEETS[S.sheet]()}</dialog>`;
+  if (state.sheet) {
+    html += `<div class="scrim" data-do="closeSheet"></div>
+      <dialog open class="sheet ${sheetOpened ? 'anim' : ''}" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">${SHEETS[state.sheet]()}</dialog>`;
   }
-  lastSheet = S.sheet; lastScreen = S.screen;
+  shownScreen = state.screen;
+  shownSheet = state.sheet;
   app.innerHTML = html;
-  if (mainTop) app.querySelector('.screen > main').scrollTop = mainTop;
-  if (sheetTop) app.querySelector('.sheet').scrollTop = sheetTop;
-  // Match the phone's status bar to the screen (Venmo blue on the Venmo screen).
-  document.querySelector('meta[name="theme-color"]').content = S.screen === 'venmo' ? '#2470B0' : '#121212';
-  const el = focused && document.getElementById(focused);
-  if (el) { el.focus(); try { fresh ? el.select() : el.setSelectionRange(el.value.length, el.value.length); } catch (e) {} }
+
+  if (screenScroll) app.querySelector('.screen > main').scrollTop = screenScroll;
+  if (sheetScroll) app.querySelector('.sheet').scrollTop = sheetScroll;
+  // A sheet is modal: the screen behind it can't be reached (inert), and a sheet that just opened takes focus.
+  app.querySelector('.screen').inert = !!state.sheet;
+  const field = focusId && document.getElementById(focusId);
+  if (field && !field.closest('[inert]')) {
+    field.focus();
+    // Select the text, or put the cursor at its end. (Buttons, radios and number fields can't, and throw.)
+    try { focusRequested ? field.select() : field.setSelectionRange(field.value.length, field.value.length); } catch (e) {}
+  } else if (sheetOpened) {
+    app.querySelector('.sheet').focus();
+  }
 }
 
-/* ---------- actions ---------- */
-function act(name, data) {
-  const g = G();
-  const who = id => player(g, id).name;
-  S.err = ''; S.nameErr = '';
-  switch (name) {
-    // games
-    case 'home': S.screen = 'home'; S.sheet = null; break;
-    case 'open': S.gi = +data.i; S.screen = screenFor(G()); break;
-    case 'newgame':
-      S.draft = { name: `Game ${S.games.length + 1}`, buyIn: 1000, custom: false, customText: '', names: [], banker: '', chips: chipDraft(DEFAULT_CHIPS), mix: { ...MIXES[1000] } };
-      S.screen = 'setup'; break;
-    case 'buyin': {
-      const d = S.draft;
-      if (data.value === 'other') {
-        // Start from the amount that was picked, selected so typing replaces it.
-        d.custom = true; d.customText = String(d.buyIn / 100); S.focus = 'g-custom'; break;
-      }
-      d.custom = false; setBuyIn(d, +data.value); break;
-    }
-    case 'custombuyin': {
-      const d = S.draft;
-      d.customText = data.value.replace(/[^\d.]/g, '');   // dollars only, like 12.50
-      setBuyIn(d, cents(d.customText)); break;
-    }
-    case 'addname': {
-      // Add stays enabled; an empty name gets an error under the field, and focus goes back to it.
-      // The field is empty after every re-render, so a good add leaves it ready (and focused) for the next name.
-      const input = document.getElementById('g-player'), n = clean(input.value);
-      S.focus = 'g-player';
-      if (!n) { S.nameErr = 'Enter a name'; break; }
-      if (S.draft.names.includes(n)) { S.err = `${n}'s already in.`; break; }
-      S.draft.names.push(n); if (!S.draft.banker) S.draft.banker = n; break;
-    }
-    case 'dropname': {
-      const [n] = S.draft.names.splice(+data.i, 1);
-      if (S.draft.banker === n) S.draft.banker = S.draft.names[0] || '';
-      break;
-    }
-    case 'startgame': {
-      const d = S.draft;
-      if (d.names.length < 2) { S.err = 'You need at least 2 players.'; break; }
-      if (!(+d.buyIn > 0)) { S.err = 'Put in a buy-in amount above $0.'; break; }
-      const { chips, mix, err } = readChips(d);
-      if (err) { S.err = err; break; }
-      S.games.push(makeGame({ name: clean(d.name) || 'New game', buyIn: +d.buyIn, names: d.names, bankerName: d.banker, chips, mix,
-        started: clock(), date: new Date().toLocaleDateString([], { month: 'short', day: 'numeric' }) }));
-      S.gi = S.games.length - 1; S.screen = 'live'; break;
-    }
+/* ========== actions ==========
+   Everything the app can do. Each action gets the data-* values of what was tapped (or { value } for a field), and
+   the open game. It changes state and the games; act() then saves and draws. Grouped by where they're used. */
 
-    // live game
-    case 'values': S.sheet = 'values'; break;
-    case 'editvalues':
-      S.draft = { chips: chipDraft(g.chips), mix: { ...g.mix }, buyIn: g.buyIn };
-      S.sheet = 'edit'; break;
-    case 'addchip': S.draft.chips.push({ id: newId(), name: 'Blue', color: '#4C9BE8', dollars: '0.50' }); break;
-    case 'dropchip': if (S.draft.chips.length > 1) S.draft.chips.splice(+data.i, 1); break;
-    case 'savechips': {
-      const { chips, mix, err } = readChips(S.draft);
-      if (err) { S.err = err; break; }
-      g.chips = chips; g.mix = mix; S.sheet = 'values'; break;
-    }
-    case 'rebuy': S.rebuy = { pid: null, mode: 'standard', sel: {} }; S.q = ''; S.sheet = 'rebuy'; break;
-    case 'rebuyfor': S.rebuy = { pid: data.id, mode: 'standard', sel: {} }; S.q = ''; S.sheet = 'rebuy'; break;
-    case 'pick': S.rebuy.pid = data.id; break;
-    case 'mode': S.rebuy.mode = data.m; break;
-    case 'rb+': case 'rb-': {
-      const sel = S.rebuy.sel;
-      sel[data.k] = Math.max(0, (sel[data.k] || 0) + (name === 'rb+' ? 1 : -1)); break;
-    }
-    case 'addrebuy': {
-      const r = S.rebuy, chips = r.mode === 'standard' ? { ...g.mix } : { ...r.sel };
-      const entry = { type: 'Rebuy', amount: worth(g, chips), chips };
-      g.ledger[r.pid].push(entry); S.lastRebuy = r.pid; S.sheet = null;
-      toast(`${who(r.pid)} rebought ${short(entry.amount)}`, () => {
-        g.ledger[r.pid] = g.ledger[r.pid].filter(e => e !== entry); S.lastRebuy = null;
-      });
-      break;
-    }
-    case 'player': S.playerId = data.id; S.sheet = 'player'; break;
-    case 'addplayer': S.draft = { name: '', venmo: '' }; S.sheet = 'addplayer'; break;
-    case 'saveplayer': {
-      const n = clean(S.draft.name);
-      if (!n) { S.err = 'Add a name first.'; break; }
-      const p = makePlayer(n, g.players.length, handle(S.draft.venmo));
-      g.players.push(p); g.ledger[p.id] = [{ type: 'Buy-in', amount: g.buyIn, chips: { ...g.mix } }];
-      if (g.counts) g.counts[p.id] = null;
-      S.sheet = null;
-      toast(`${n} is in for ${short(g.buyIn)}`, () => {
-        g.players = g.players.filter(x => x !== p); delete g.ledger[p.id];
-      });
-      break;
-    }
-    case 'remove':
-      if (data.id === g.banker) break;   // the banker holds the money, so they can't leave
-      S.count = { pid: data.id, sel: {} }; S.sheet = 'remove'; break;
-    case 'removeplayer': {
-      const p = player(g, S.count.pid), value = worth(g, S.count.sel);
-      g.counts = g.counts || {};
-      g.counts[p.id] = S.count.sel; p.left = clock();
-      if (S.lastRebuy === p.id) S.lastRebuy = null;
-      toast(`${p.name} left with ${money(value)}`, () => rejoin(g, p));
-      if (value) openPay(p);   // they're leaving, so pay them now
-      else S.sheet = null;
-      break;
-    }
-    case 'rejoin': {
-      const p = player(g, data.id);
-      rejoin(g, p); S.sheet = null; toast(`${p.name} is back in the game`); break;
-    }
+const ACTIONS = {
+  /* ----- home and New game ----- */
 
-    // cash out
-    case 'cashout':
-      if (!g.counts) { g.counts = {}; g.players.forEach(p => g.counts[p.id] = null); }
-      g.status = 'cashout'; S.screen = 'cashout'; S.toast = null; break;
-    case 'tolive': g.status = 'live'; S.screen = 'live'; break;
-    case 'tocash': S.screen = 'cashout'; break;
-    case 'count': S.count = { pid: data.id, sel: { ...(g.counts[data.id] || {}) } }; S.sheet = 'count'; break;
-    case 'ct+': case 'ct-': {
-      const sel = S.count.sel;
-      sel[data.k] = Math.max(0, (sel[data.k] || 0) + (name === 'ct+' ? 1 : -1)); break;
-    }
-    case 'savecount':
-      g.counts[S.count.pid] = S.count.sel; S.sheet = null;
-      g.countedAt = g.countedAt || {}; g.countedAt[S.count.pid] = Date.now(); break;
-    case 'results': g.status = 'results'; S.screen = 'results'; break;
+  goHome() {
+    state.screen = 'home';
+    state.sheet = null;
+  },
 
-    // results
-    // (Players who leave mid-game get paid from the live screen, so these go back to the game's current screen.)
-    case 'pay': openPay(player(g, data.id)); break;
-    case 'venmo': player(g, S.payId).venmo = handle(S.draft.venmo); S.sheet = null; S.screen = 'venmo'; break;
-    case 'vcancel': S.screen = screenFor(g); S.sheet = 'pay'; break;   // back where they left off, still unpaid
-    case 'markpaid': case 'vpay': {
-      const p = player(g, S.payId), id = p.id, value = worth(g, g.counts[id]);
-      if (name === 'markpaid') p.venmo = handle(S.draft.venmo);
-      g.paid[id] = true; S.sheet = null; S.screen = screenFor(g);
-      toast(`You paid ${p.name} ${money(value)}`, () => { delete g.paid[id]; });
-      break;
-    }
-    case 'done': g.status = 'done'; S.screen = 'home'; toast(`${g.name} is done`); break;
+  /** @param {{index: string}} data  The game's index in state.games */
+  openGame({ index }) {
+    state.gameIndex = +index;
+    state.screen = screenFor(currentGame());
+  },
 
-    // shared
-    case 'help': S.sheet = 'help'; break;
-    case 'close': S.sheet = null; break;
-    case 'undo': { const undo = S.toast && S.toast.undo; S.toast = null; clearTimeout(toastTimer); if (undo) undo(); break; }
+  newGame() {
+    state.draft = {
+      name: `Game ${state.games.length + 1}`, buyIn: DEFAULT_BUY_IN, custom: false, customText: '',
+      names: [], banker: '', chips: toChipDrafts(DEFAULT_CHIPS), mix: { ...BUY_IN_MIXES[DEFAULT_BUY_IN] }
+    };
+    state.screen = 'setup';
+  },
+
+  /** The buy-in menu. "Other" shows a field for typing an amount. @param {{value: string}} data  Cents, or 'other' */
+  pickBuyIn({ value }) {
+    const draft = state.draft;
+    if (value === 'other') {
+      // Start from the amount that was picked, selected so typing replaces it.
+      draft.custom = true;
+      draft.customText = String(draft.buyIn / 100);
+      state.focusId = 'g-custom';
+      return;
+    }
+    draft.custom = false;
+    setBuyIn(draft, +value);
+  },
+
+  /** Typing the "Other" amount. @param {{value: string}} data  Dollars, as typed */
+  typeBuyIn({ value }) {
+    state.draft.customText = value.replace(/[^\d.]/g, '');   // dollars only, like 12.50
+    setBuyIn(state.draft, toCents(state.draft.customText));
+  },
+
+  /** The player name field's Add button (and Enter). */
+  addName() {
+    // Add stays enabled: an empty name gets an error under the field, and focus goes back to it.
+    // The field is empty after every render, so a good add leaves it ready (and focused) for the next name.
+    const draft = state.draft, name = cleanText(document.getElementById('g-player').value);
+    state.focusId = 'g-player';
+    if (!name) { state.nameError = 'Enter a name'; return; }
+    if (draft.names.includes(name)) { state.error = `${name}'s already in.`; return; }
+    draft.names.push(name);
+    if (!draft.banker) draft.banker = name;   // the first player is the banker until someone else is picked
+  },
+
+  /** @param {{index: string}} data  The name's index in the list */
+  removeName({ index }) {
+    const draft = state.draft;
+    const [name] = draft.names.splice(+index, 1);
+    if (draft.banker === name) draft.banker = draft.names[0] || '';
+  },
+
+  startGame() {
+    const draft = state.draft;
+    if (draft.names.length < 2) { state.error = 'You need at least 2 players.'; return; }
+    if (!(+draft.buyIn > 0)) { state.error = 'Put in a buy-in amount above $0.'; return; }
+    const { chips, mix, error } = readChipDrafts(draft);
+    if (error) { state.error = error; return; }
+    state.games.push(makeGame({ name: cleanText(draft.name) || 'New game', buyIn: +draft.buyIn, names: draft.names, bankerName: draft.banker, chips, mix, now: new Date() }));
+    state.gameIndex = state.games.length - 1;
+    state.screen = 'live';
+  },
+
+  /* ----- chips (live game sheets; addChip and removeChip also work on the New game screen) ----- */
+
+  showChipValues() {
+    state.sheet = 'chipValues';
+  },
+
+  editChipValues(data, game) {
+    state.draft = { chips: toChipDrafts(game.chips), mix: { ...game.mix }, buyIn: game.buyIn };
+    state.sheet = 'editChips';
+  },
+
+  addChip() {
+    state.draft.chips.push({ id: newId(), name: 'Blue', color: '#4C9BE8', dollars: '0.50' });
+  },
+
+  /** @param {{index: string}} data  The chip's row */
+  removeChip({ index }) {
+    if (state.draft.chips.length > 1) state.draft.chips.splice(+index, 1);   // a game needs at least one chip
+  },
+
+  saveChips(data, game) {
+    const { chips, mix, error } = readChipDrafts(state.draft);
+    if (error) { state.error = error; return; }
+    game.chips = chips;
+    game.mix = mix;
+    state.sheet = 'chipValues';
+  },
+
+  /* ----- rebuys ----- */
+
+  /** Opens Add a rebuy: from the pot card (no one picked yet) or a player's details (them). @param {{id?: string}} data */
+  openRebuy({ id = null }) {
+    state.rebuy = { playerId: id, mode: 'standard', chips: {} };
+    state.playerSearch = '';
+    state.sheet = 'rebuy';
+  },
+
+  /** @param {{value: string}} data  The player's id */
+  pickRebuyPlayer({ value }) {
+    state.rebuy.playerId = value;
+  },
+
+  /** @param {{value: 'standard'|'choose'}} data */
+  pickRebuyMix({ value }) {
+    state.rebuy.mode = value;
+  },
+
+  /** @param {{chip: string, delta: string}} data */
+  stepRebuyChip({ chip, delta }) {
+    stepChip(state.rebuy.chips, chip, +delta);
+  },
+
+  addRebuy(data, game) {
+    const { playerId, mode, chips: chosen } = state.rebuy;
+    const chips = mode === 'standard' ? { ...game.mix } : { ...chosen };
+    const entry = { type: 'Rebuy', amount: worth(game, chips), chips };
+    game.ledger[playerId].push(entry);
+    state.justRebought = playerId;
+    state.sheet = null;
+    toast(`${findPlayer(game, playerId).name} rebought ${moneyShort(entry.amount)}`, () => {
+      game.ledger[playerId] = game.ledger[playerId].filter(e => e !== entry);
+      state.justRebought = null;
+    });
+  },
+
+  /* ----- players: details, joining, leaving ----- */
+
+  /** @param {{id: string}} data */
+  openPlayer({ id }) {
+    state.playerId = id;
+    state.sheet = 'player';
+  },
+
+  openAddPlayer() {
+    state.draft = { name: '' };
+    state.sheet = 'addPlayer';
+  },
+
+  /** Adds a player mid-game, with one buy-in. */
+  addPlayer(data, game) {
+    const name = cleanText(state.draft.name);
+    if (!name) { state.error = 'Add a name first.'; return; }
+    const player = makePlayer(name, game.players.length);
+    game.players.push(player);
+    game.ledger[player.id] = [buyInEntry(game)];
+    if (game.counts) game.counts[player.id] = null;   // someone already left, so counts exist: this player isn't counted yet
+    state.sheet = null;
+    toast(`${name} is in for ${moneyShort(game.buyIn)}`, () => {
+      game.players = game.players.filter(p => p !== player);
+      delete game.ledger[player.id];
+    });
+  },
+
+  /** Opens the Remove sheet to count a leaving player's chips. @param {{id: string}} data */
+  openRemove({ id }, game) {
+    if (id === game.banker) return;   // the banker holds the money, so they can't leave
+    state.counting = { playerId: id, chips: {} };
+    state.sheet = 'remove';
+  },
+
+  /** A player leaves mid-game with the chips just counted, and gets paid for them. */
+  removePlayer(data, game) {
+    const { playerId, chips } = state.counting;
+    const player = findPlayer(game, playerId), value = worth(game, chips), now = new Date();
+    game.counts = game.counts || {};
+    game.counts[playerId] = chips;
+    player.left = clockTime(now);
+    player.leftAt = now.getTime();
+    if (state.justRebought === playerId) state.justRebought = null;
+    toast(`${player.name} left with ${money(value)}`, () => undoLeaving(game, player));
+    if (value) openPaySheet(player);   // they're leaving, so pay them now
+    else state.sheet = null;
+  },
+
+  /** Puts a player who left (and hasn't been paid) back in the game. @param {{id: string}} data */
+  rejoin({ id }, game) {
+    const player = findPlayer(game, id);
+    undoLeaving(game, player);
+    state.sheet = null;
+    toast(`${player.name} is back in the game`);
+  },
+
+  /* ----- cash out ----- */
+
+  startCashOut(data, game) {
+    if (!game.counts) {
+      game.counts = {};
+      game.players.forEach(player => { game.counts[player.id] = null; });
+    }
+    game.status = 'cashout';
+    state.screen = 'cashout';
+    state.toast = null;
+  },
+
+  backToGame(data, game) {
+    game.status = 'live';
+    state.screen = 'live';
+  },
+
+  /** From the results back to the counts. The game stays in results, so it reopens there. */
+  backToCashOut() {
+    state.screen = 'cashout';
+  },
+
+  /** Opens the Count sheet, starting from their last count if there is one. @param {{id: string}} data */
+  openCount({ id }, game) {
+    state.counting = { playerId: id, chips: { ...(game.counts[id] || {}) } };
+    state.sheet = 'count';
+  },
+
+  /** @param {{chip: string, delta: string}} data */
+  stepCountChip({ chip, delta }) {
+    stepChip(state.counting.chips, chip, +delta);
+  },
+
+  saveCount(data, game) {
+    const { playerId, chips } = state.counting;
+    game.counts[playerId] = chips;
+    game.countedAt = game.countedAt || {};
+    game.countedAt[playerId] = Date.now();
+    state.sheet = null;
+  },
+
+  showResults(data, game) {
+    game.status = 'results';
+    state.screen = 'results';
+  },
+
+  /* ----- paying out (from the results, or the details of someone who left mid-game) ----- */
+
+  /** @param {{id: string}} data */
+  openPay({ id }, game) {
+    openPaySheet(findPlayer(game, id));
+  },
+
+  markPaid(data, game) {
+    const player = findPlayer(game, state.payeeId), id = player.id;
+    game.paid[id] = true;
+    state.sheet = null;
+    toast(`You paid ${player.name} ${money(worth(game, game.counts[id]))}`, () => { delete game.paid[id]; });
+  },
+
+  /** Paid, tapped: asks before marking them unpaid. @param {{id: string}} data */
+  askUnpay({ id }) {
+    state.payeeId = id;
+    state.sheetBeforeUnpay = state.sheet;
+    state.sheet = 'unpay';
+  },
+
+  keepPaid() {
+    state.sheet = state.sheetBeforeUnpay;
+  },
+
+  markUnpaid(data, game) {
+    const player = findPlayer(game, state.payeeId);
+    delete game.paid[player.id];
+    state.sheet = state.sheetBeforeUnpay;
+    toast(`${player.name} is marked as unpaid`, () => { game.paid[player.id] = true; });
+  },
+
+  finishGame(data, game) {
+    game.status = 'done';
+    state.screen = 'home';
+    toast(`${game.name} is done`);
+  },
+
+  /* ----- anywhere ----- */
+
+  openHelp() {
+    state.sheet = 'help';
+  },
+
+  closeSheet() {
+    state.sheet = null;
+  },
+
+  /** The toast's Undo. */
+  undo() {
+    const undo = state.toast && state.toast.undo;
+    state.toast = null;
+    clearTimeout(toastTimer);
+    if (undo) undo();
   }
+};
+
+/**
+ * Runs an action, then saves and draws. Every change to the app goes through here.
+ * Errors from the last try are cleared first, so they only show until the next thing someone does.
+ * @param {keyof typeof ACTIONS} name
+ * @param {Object<string, string>} [data]  The tapped element's data-* values, or { value } from a field
+ */
+function act(name, data = {}) {
+  state.error = '';
+  state.nameError = '';
+  ACTIONS[name](data, currentGame());
   save();
   render();
 }
 
-/* ---------- events ---------- */
-app.addEventListener('click', e => {
-  const el = e.target.closest('[data-do]');
-  if (!el) return;
-  e.preventDefault();
-  if (el.getAttribute('aria-disabled') === 'true') return;
-  act(el.dataset.do, el.dataset);
-});
-app.addEventListener('submit', e => { e.preventDefault(); act(e.target.dataset.submit, {}); });
-app.addEventListener('input', e => {
-  const t = e.target;
-  if (t.id === 'g-player' && S.nameErr) {   // typing clears "Enter a name" right away, without a re-render
-    S.nameErr = ''; document.getElementById('g-player-err').textContent = ''; t.removeAttribute('aria-invalid');
-  }
-  if (t.dataset.act) return act(t.dataset.act, { value: t.value });
-  const path = t.dataset.bind;
-  if (!path) return;
+/* ========== events: from the page to act() ========== */
+
+/**
+ * Sets a value deep inside an object, by a dotted path: setPath(state, 'draft.chips.0.name', 'Blue').
+ * @param {Object} object
+ * @param {string} path
+ * @param {*} value
+ */
+function setPath(object, path, value) {
   const keys = path.split('.'), last = keys.pop();
-  keys.reduce((obj, k) => obj[k], S)[last] = t.value;
-  if ('live' in t.dataset) render();
-  else if ('sum' in t.dataset) document.getElementById('mix-sum').innerHTML = mixSum(S.draft);   // no re-render, so typing isn't interrupted
+  keys.reduce((inner, key) => inner[key], object)[last] = value;
+}
+
+// Taps: anything with data-do. Buttons marked aria-disabled look and act disabled, but stay focusable so they can be read.
+app.addEventListener('click', event => {
+  const target = event.target.closest('[data-do]');
+  if (!target) return;
+  event.preventDefault();
+  if (target.getAttribute('aria-disabled') === 'true') return;
+  act(target.dataset.do, target.dataset);
 });
-// On the whole page, not just #app: after a tap re-renders the screen, focus falls back to <body>, and Escape still has to work
-document.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && e.target.id === 'g-player') { e.preventDefault(); act('addname', {}); }
+
+// Forms: data-submit names the action.
+app.addEventListener('submit', event => {
+  event.preventDefault();
+  act(event.target.dataset.submit);
+});
+
+// Typing and picking: data-act runs an action with the value; data-bind copies the value into state.
+app.addEventListener('input', event => {
+  const field = event.target;
+  if (field.id === 'g-player' && state.nameError) {   // typing clears "Enter a name" right away, without a redraw
+    state.nameError = '';
+    document.getElementById('g-player-err').textContent = '';
+    field.removeAttribute('aria-invalid');
+  }
+  if (field.dataset.act) return act(field.dataset.act, { value: field.value });
+  if (!field.dataset.bind) return;
+  setPath(state, field.dataset.bind, field.value);
+  if ('live' in field.dataset) render();
+  else if ('sum' in field.dataset) document.getElementById('mix-sum').innerHTML = mixCheck(state.draft);   // no redraw, so typing isn't interrupted
+});
+
+// Keys. On the whole page, not just #app: after a tap redraws the screen, focus falls back to <body>, and Escape still has to work.
+document.addEventListener('keydown', event => {
+  const field = event.target;
+  if (event.key === 'Enter' && field.id === 'g-player') {   // Enter in the player name field adds the player
+    event.preventDefault();
+    act('addName');
+  }
   // Enter in a chip field or the buy-in amount shouldn't start the game
-  if (e.key === 'Enter' && (e.target.closest('#setup .editrow') || e.target.id === 'g-custom')) e.preventDefault();
-  if (e.key === 'Escape' && S.sheet) act('close', {});
+  if (event.key === 'Enter' && (field.closest('#setup .editrow') || field.id === 'g-custom')) event.preventDefault();
+  if (event.key === 'Escape' && state.sheet) act('closeSheet');
 });
+
 // An empty touch listener turns on :active press styles in iOS Safari.
 document.addEventListener('touchstart', () => {}, { passive: true });
 
-load(); render();
+/* ========== start ========== */
 
-/* ---------- offline ----------
+load();
+render();
+
+/* ========== offline ==========
    The service worker (sw.js) keeps a copy of the app on the device, so it opens with no internet.
    Browsers only allow it on https (or localhost), not when index.html is opened straight from disk. */
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
 }
+
 // Once it's on the home screen, ask the browser to keep saved games even when the phone is low on space.
 // (Only then: in a plain browser tab, Firefox would pop up a permission prompt for this.)
 const installed = navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);

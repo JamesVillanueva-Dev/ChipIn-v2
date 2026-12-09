@@ -104,7 +104,7 @@ test.describe('on a phone', () => {
     expect(fonts).toEqual(['400 loaded', '600 loaded', '800 loaded']);
 
     await page.getByRole('button', { name: 'Add a rebuy' }).click();
-    await sheet(page).getByRole('button', { name: 'Ben', exact: true }).click();
+    await sheet(page).getByRole('radio', { name: 'Ben', exact: true }).click();
     await sheet(page).getByRole('button', { name: 'Add $10 rebuy for Ben' }).click();
     await expect(pot(page)).toHaveText('$40.00');
     await page.getByRole('button', { name: 'Cash out' }).click();
