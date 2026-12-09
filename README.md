@@ -20,6 +20,7 @@ There's no framework and no build step. The browser runs these files as they are
 | `sw.js` | The service worker. It keeps a copy of the app on the device so it works offline. |
 | `manifest.webmanifest`, icons | Let people add the app to their home screen. |
 | `fonts/` | Inter, bundled so the app needs no internet. |
+| `llms.txt` | A plain-text description of the app for AI tools and chatbots ([llmstxt.org](https://llmstxt.org)). The app itself never loads it. |
 
 ### How `scripts.js` works
 
@@ -57,6 +58,7 @@ Rules to keep:
   - There are no inline `style=""` attributes, except `--c` for a chip or avatar color. `app.spec.js` checks this.
 - **Use the CSS variables from section 2** instead of new colors or sizes.
 - **New files the app loads** (an image, a font) go in `FILES` in `sw.js`. Change `VERSION` there only when you remove or rename a file.
+- **Keep `llms.txt` true.** If you change what the app does (buy-in amounts, the starting chips, a feature), update its description there too.
 
 ## Tests
 

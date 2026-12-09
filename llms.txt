@@ -1,0 +1,46 @@
+# ChipIn
+
+> ChipIn is a free web app that keeps track of the money at a home poker game: buy-ins, rebuys, counting chips at the end, and what the banker pays each player. It runs in a phone's browser, works offline, and needs no account or download.
+
+ChipIn is for friends playing a cash game at home with real chips, where one person (the banker) collects the buy-ins and pays everyone out at the end. ChipIn keeps the totals right, so nobody has to do the math or remember who rebought.
+
+The page is built with JavaScript, so its HTML alone shows almost nothing. This file describes what the app does.
+
+**How a game works**
+
+1. Set up: name the game, pick the buy-in ($5, $10, $20, or any amount), add the players, and choose the banker.
+2. Choose the chips: set each color's value and how many a buy-in gets. It starts with White $0.10, Red $0.25, Green $1 and Black $5. You can rename them, change their colors and values, and add or remove chips.
+3. Play: the app shows the pot. Log rebuys, add players who arrive late, and remove players who leave early (they count their chips and get paid out right away).
+4. Cash out: count each player's chips by color. The app adds them up, checks the total against the pot, and says how much is short or over.
+5. Pay out: the app shows what each player is owed and whether they're up or down. The banker marks each player as paid, and can undo it.
+
+**Key facts**
+
+- Price: free, with no sign-up, ads, or in-app purchases.
+- Privacy: games are saved only on the phone running the app and are never uploaded. The app makes no requests to other sites.
+- Offline: after the first visit it opens and works with no internet, which helps at a table with bad signal.
+- Devices: works in modern phone and computer browsers such as Safari and Chrome, and can be added to the home screen to run full screen like an app.
+- One phone runs the game, usually the banker's. Games aren't shared or synced between phones.
+- ChipIn tracks who is owed what, but doesn't move or hold money. The banker pays players however the group likes (cash, a payment app, and so on).
+
+**Good fit**
+
+- Hosting a home poker night and tracking buy-ins, rebuys, and payouts.
+- Working out what a stack of chips is worth from the chip values.
+- Settling up at the end of a cash game, including players who leave early or join late.
+- A simple poker money tracker that works offline and doesn't need an account.
+
+**Not a fit**
+
+- Playing poker online, or betting money through an app. ChipIn only tracks the money for a game played in person.
+- Tournaments with blind levels, timers, or prizes paid by finishing place.
+- Splitting shared costs that aren't poker.
+
+## App
+
+- [ChipIn](https://jamesvillanueva-dev.github.io/ChipIn-v2/): open the app and tap "New game" to start
+
+## Optional
+
+- [Source code](https://github.com/JamesVillanueva-Dev/ChipIn-v2): public on GitHub, written in plain HTML, CSS and JavaScript
+- [README](https://github.com/JamesVillanueva-Dev/ChipIn-v2/blob/master/README.md): how to run it locally, how the code is organized, and the tests
