@@ -1,0 +1,9 @@
+# ChipIn: any crawler may read everything, including search engines and AI crawlers.
+# A plain-text description of the app: https://jamesvillanueva-dev.github.io/ChipIn-v2/llms.txt
+#
+# Crawlers only read robots.txt at the root of a domain (example.com/robots.txt). On GitHub Pages this site is at
+# /ChipIn-v2/, so this file only takes effect if the app moves to its own domain. Until then, there is no robots.txt
+# at the domain root, which crawlers treat the same as this file: everything allowed.
+
+User-agent: *
+Allow: /

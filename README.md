@@ -21,6 +21,7 @@ There's no framework and no build step. The browser runs these files as they are
 | `manifest.webmanifest`, icons | Let people add the app to their home screen. |
 | `fonts/` | Inter, bundled so the app needs no internet. |
 | `llms.txt` | A plain-text description of the app for AI tools and chatbots ([llmstxt.org](https://llmstxt.org)). The app itself never loads it. |
+| `robots.txt` | Lets every crawler (search engines, AI) read the site. Crawlers only read it at a domain's root, so it only takes effect if the app gets its own domain. |
 
 ### How `scripts.js` works
 
