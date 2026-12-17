@@ -12,7 +12,7 @@ test.beforeEach(async ({ page }) => {
 
 test('the pot is everyone’s buy-in', async ({ page }) => {
   await expect(pot(page)).toHaveText('$30.00');
-  await expect(playersSection(page).locator('.label-row span')).toHaveText('3');
+  await expect(playersSection(page).getByRole('heading')).toHaveText('3 players');
   for (const name of ['Ana', 'Ben', 'Cy']) await expect(row(page, name).locator('.amt')).toHaveText('$10.00');
   await expect(row(page, 'Ana')).toContainText('Banker');
   await expect(row(page, 'Ben')).toContainText('Buy-in $10');
@@ -121,7 +121,7 @@ test.describe('leaving mid-game', () => {
     await sheet(page).getByRole('button', { name: new RegExp(`^Remove ${name}`) }).click();
   }
 
-  test('count their chips, pay them, and they move to “Left the game”', async ({ page }) => {
+  test('count their chips, pay them, and they move to the players who left', async ({ page }) => {
     await openPlayer(page, 'Ben');
     await sheet(page).getByRole('button', { name: 'Remove Ben from the game' }).click();
     await expect(sheet(page).getByRole('button', { name: 'Remove Ben, nothing owed' })).toBeVisible();
@@ -133,7 +133,8 @@ test.describe('leaving mid-game', () => {
     await sheet(page).getByRole('button', { name: 'Mark as paid' }).click();
     await expect(toast(page)).toContainText('You paid Ben $10.00');
 
-    await expect(playersSection(page).locator('.label-row span')).toHaveText('2');
+    await expect(playersSection(page).getByRole('heading')).toHaveText('2 players');
+    await expect(leftSection(page).getByRole('heading')).toHaveText('1 left the game');
     await expect(leftSection(page).locator('.row')).toHaveCount(1);
     await expect(row(page, 'Ben')).toContainText(/Left at .* · paid \$10\.00/);
     await expect(pot(page)).toHaveText('$30.00');   // their buy-in is still part of the game's money
@@ -159,7 +160,7 @@ test.describe('leaving mid-game', () => {
     await expect(sheet(page).getByRole('button', { name: 'Pay Cy $5.00' })).toBeVisible();
     await sheet(page).getByRole('button', { name: 'Put Cy back in the game' }).click();
     await expect(toast(page)).toContainText('Cy is back in the game');
-    await expect(playersSection(page).locator('.label-row span')).toHaveText('3');
+    await expect(playersSection(page).getByRole('heading')).toHaveText('3 players');
     await expect(leftSection(page)).toHaveCount(0);
   });
 
@@ -194,6 +195,13 @@ test.describe('leaving mid-game', () => {
     await expect(row(page, 'Cy')).toContainText('no chips left');
     await undo(page).click();
     await expect(leftSection(page)).toHaveCount(0);
-    await expect(playersSection(page).locator('.label-row span')).toHaveText('3');
+    await expect(playersSection(page).getByRole('heading')).toHaveText('3 players');
+  });
+
+  test('the headings say how many are playing and how many left', async ({ page }) => {
+    await remove(page, 'Ben', {});
+    await remove(page, 'Cy', {});
+    await expect(playersSection(page).getByRole('heading')).toHaveText('1 player');
+    await expect(leftSection(page).getByRole('heading')).toHaveText('2 left the game');
   });
 });

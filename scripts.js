@@ -182,6 +182,14 @@ const toCents = dollars => Math.round(parseFloat(dollars) * 100) || 0;
 const cleanText = text => String(text).replace(/[<>&"]/g, '').trim();
 
 /**
+ * A number of things, in words: "1 player", "3 players".
+ * @param {number} n
+ * @param {string} word  The singular, which gets an "s" for any other number
+ * @returns {string}
+ */
+const countText = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/**
  * A short random id, like "k3j9xq".
  * @returns {string}
  */
@@ -306,8 +314,7 @@ const worth = (game, chips) => game.chips.reduce((sum, chip) => sum + (chips[chi
  * @returns {string}
  */
 function chipCountText(chips) {
-  const n = Object.values(chips).reduce((sum, count) => sum + count, 0);
-  return n === 1 ? '1 chip' : `${n} chips`;
+  return countText(Object.values(chips).reduce((sum, count) => sum + count, 0), 'chip');
 }
 
 /**
@@ -662,7 +669,7 @@ function setupScreen() {
 function liveScreen() {
   const game = currentGame(), playing = activePlayers(game), gone = game.players.filter(player => player.left);
   const goneSection = gone.length ? `<section aria-labelledby="gone-h">
-        <header class="label-row"><h2 class="label" id="gone-h">Left the game</h2><span>${gone.length}</span></header>
+        <h2 class="label label-row" id="gone-h">${gone.length} left the game</h2>
         <ul class="list">${each(gone, player => leftPlayerRow(game, player))}</ul>
       </section>` : '';
   return `<div class="screen">
@@ -684,7 +691,7 @@ function liveScreen() {
         </div>
       </section>
       <section aria-labelledby="players-h">
-        <header class="label-row"><h2 class="label" id="players-h">Players</h2><span>${playing.length}</span></header>
+        <h2 class="label label-row" id="players-h">${countText(playing.length, 'player')}</h2>
         <ul class="list">${each(playing, player => playerRow(game, player))}</ul>
       </section>
       ${goneSection}

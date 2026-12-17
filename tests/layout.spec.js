@@ -25,6 +25,23 @@ async function inkGapRight(page, element, minBrightness) {
   }, [png.toString('base64'), box.width, minBrightness]);
 }
 
+// From a screenshot of an element: the [r, g, b] color at each point, given in CSS px from the element's center.
+async function colorsAt(page, element, points) {
+  const box = await element.boundingBox();
+  const png = await element.screenshot();
+  return page.evaluate(async ([data, width, points]) => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,' + data;
+    await img.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = img.width; canvas.height = img.height;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const scale = img.width / width;
+    return points.map(([x, y]) => [...ctx.getImageData(Math.round(img.width / 2 + x * scale), Math.round(img.height / 2 + y * scale), 1, 1).data.slice(0, 3)]);
+  }, [png.toString('base64'), box.width, points]);
+}
+
 async function newGameScreen(page) {
   await page.goto('/');
   await page.getByRole('button', { name: 'New game' }).click();
@@ -110,6 +127,19 @@ test('in the chip table, the Value and Per buy-in numbers line up on the right',
   const value = await inkGapRight(page, page.locator('#c-value-0'), 200);
   const perBuyIn = await inkGapRight(page, page.locator('#c-mix-0'), 200);
   expect(Math.abs(value - perBuyIn)).toBeLessThanOrEqual(1.5);
+});
+
+test('chip colors are round swatches, about the size of a chip', async ({ page }) => {
+  await newGameScreen(page);
+  // The White chip's 28px circle, from its center: white 10px out along the axes, but not 12px out on the diagonals.
+  // The browser's own square swatch would be white there too, and so would a circle filling the whole 36px input.
+  const along = { top: [0, -10], right: [10, 0], bottom: [0, 10], left: [-10, 0] };
+  const diagonal = { 'top left': [-12, -12], 'top right': [12, -12], 'bottom right': [12, 12], 'bottom left': [-12, 12] };
+  const swatch = page.locator('#c-color-0');
+  const filled = await colorsAt(page, swatch, Object.values(along));
+  const outside = await colorsAt(page, swatch, Object.values(diagonal));
+  Object.keys(along).forEach((name, i) => expect(Math.min(...filled[i]), `${name}: white`).toBeGreaterThan(200));
+  Object.keys(diagonal).forEach((name, i) => expect(Math.max(...outside[i]), `${name}: the dark screen`).toBeLessThan(80));
 });
 
 test('dropdown arrows sit inside the box, not against the edge', async ({ page }) => {

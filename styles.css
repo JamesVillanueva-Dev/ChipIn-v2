@@ -98,7 +98,7 @@ h1 { font-size: 32px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1
 .meta { color: var(--muted); font-size: 14px; margin-top: 4px; }   /* the line under a screen's title */
 .muted { color: var(--muted); }
 .label { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }   /* section headings */
-.label-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; font-size: 11px; color: var(--muted); }   /* a section heading with a count on the right */
+.label-row { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 4px; font-size: 11px; color: var(--muted); }   /* a section heading, and anything beside it on the right (like "1 of 3 settled") */
 .sub { color: var(--muted); font-size: 13px; }   /* a smaller second line, like "3 chips" under a total */
 .amt { font-weight: 600; font-variant-numeric: tabular-nums; }   /* money amounts */
 
@@ -294,7 +294,18 @@ select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-opacity='.64' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 12px center; background-size: 18px;
 }
-input[type="color"] { width: 36px; height: 36px; padding: 0; border: 0; border-radius: 50%; background: none; flex: none; }
+/* Chip colors: a round swatch, like a chip. Browsers draw a square swatch with padding around it inside the input,
+   so the swatch is reset too. The circle is 28px (chips elsewhere are 26px) inside a 36px tap area, and the gray edge
+   (same as other fields) keeps dark chips visible on the dark screen. Block, so it doesn't sit on the text baseline
+   and make chip rows taller. The -webkit- and -moz- rules stay separate: a browser drops a whole rule if one selector
+   in it is unknown. */
+input[type="color"] {
+  -webkit-appearance: none; appearance: none; display: block; width: 36px; height: 36px; padding: 4px; border: 0;
+  border-radius: 50%; background: none; cursor: pointer;
+}
+input[type="color"]::-webkit-color-swatch-wrapper { padding: 0; }
+input[type="color"]::-webkit-color-swatch { border: 1px solid var(--field); border-radius: 50%; }
+input[type="color"]::-moz-color-swatch { border: 1px solid var(--field); border-radius: 50%; }
 .err { color: var(--red-text); font-size: 14px; }
 .err:empty { display: none; }
 
@@ -319,7 +330,7 @@ input[type="color"] { width: 36px; height: 36px; padding: 0; border: 0; border-r
 .chiptable .c-x { width: 34px; }
 .chiptable th, .chiptable td { padding: 0; }
 .chiptable td { vertical-align: middle; color: var(--fg); }   /* the fields and × buttons are content, not label text */
-.editrow input { padding: 9px 8px; font-size: 14px; }   /* (after the input rule in section 13, which it overrides) */
+.editrow input:not([type="color"]) { padding: 9px 8px; font-size: 14px; }   /* text fields only; overrides the input rule in section 13 */
 /* numbers right-aligned so values line up by the decimal; headers sit over the numbers (8px padding + 1px border) */
 .editrow input[inputmode="decimal"], .editrow input[type="number"] { text-align: right; font-variant-numeric: tabular-nums; }
 /* No spin arrows on the Per buy-in counts: Chrome keeps room for them, which pushed the numbers off the right edge */
@@ -350,7 +361,7 @@ input[type="color"] { width: 36px; height: 36px; padding: 0; border: 0; border-r
   .icon::after, .x::after, .step button::after { content: ""; position: absolute; inset: -6px; }
   .back { padding-block: 10px; margin-block: -10px; }
   /* 16px or larger stops iPhones from zooming in when a field is tapped */
-  input:not([type="color"]), select, .editrow input { font-size: 16px; }
+  input:not([type="color"]), select, .editrow input:not([type="color"]) { font-size: 16px; }
 }
 
 /* ========== 17. Very narrow phones (iPhone SE 1st gen and similar) ========== */
@@ -361,7 +372,7 @@ input[type="color"] { width: 36px; height: 36px; padding: 0; border: 0; border-r
   .chiptable { --gap: 6px; }
   .chiptable .c-value { width: 56px; }
   .chiptable .c-mix { width: 54px; }
-  .editrow input { padding-inline: 6px; }
+  .editrow input:not([type="color"]) { padding-inline: 6px; }
   .cols th:nth-child(3), .cols th:nth-child(4) { padding-right: 7px; }
   .cols th:nth-child(4) { padding-right: 0; }   /* "Per buy-in" only fits flush right here */
 }
