@@ -52,6 +52,15 @@ test.describe('rebuys', () => {
     await expect(row(page, 'Cy').locator('.amt')).toHaveText('$10.00');
   });
 
+  test('a rebuy’s chips can be typed in too', async ({ page }) => {
+    await page.getByRole('button', { name: 'Add a rebuy' }).click();
+    await sheet(page).getByRole('radio', { name: 'Cy', exact: true }).click();
+    await sheet(page).getByRole('radio', { name: 'Choose chips' }).click();
+    await sheet(page).getByRole('textbox', { name: 'Green chips' }).fill('15');
+    await sheet(page).getByRole('button', { name: 'Add $15 rebuy for Cy' }).click();
+    await expect(pot(page)).toHaveText('$45.00');
+  });
+
   test('from a player’s details, the rebuy is for them', async ({ page }) => {
     await openPlayer(page, 'Cy');
     await sheet(page).getByRole('button', { name: 'Add a rebuy for Cy' }).click();

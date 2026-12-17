@@ -57,6 +57,33 @@ test('the count sheet adds up chips by color', async ({ page }) => {
   await expect(sheet(page).getByRole('button', { name: 'Save $6.80 for Ben' })).toBeVisible();
 });
 
+test('chip counts can also be typed in', async ({ page }) => {
+  await page.getByRole('button', { name: "Count Ben's chips" }).click();
+  const white = sheet(page).getByRole('textbox', { name: 'White chips' });
+  const green = sheet(page).getByRole('textbox', { name: 'Green chips' });
+  await expect(white).toHaveValue('');   // a 0 is the placeholder, so typing replaces it
+  await expect(white).toHaveAttribute('placeholder', '0');
+
+  await addChips(page, { White: 2 });
+  await expect(white).toHaveValue('2');
+  await white.click();                   // tapping a count selects it...
+  await page.keyboard.type('25');        // ...so typing replaces it, wherever the tap landed
+  await expect(white).toHaveValue('25');
+  await expect(white).toBeFocused();     // still in the field after each redraw
+  await green.click();
+  await page.keyboard.type('1x2');       // only digits count
+  await expect(green).toHaveValue('12');
+  await expect(sheet(page)).toContainText('37 chips');
+  await expect(sheet(page).locator('.big')).toHaveText('$14.50');   // 25 × 10¢ + 12 × $1
+
+  await addChips(page, { Green: 1 });    // + and − carry on from a typed count
+  await expect(green).toHaveValue('13');
+  await green.fill('');                  // an empty count is 0
+  await expect(sheet(page).locator('.big')).toHaveText('$2.50');
+  await sheet(page).getByRole('button', { name: 'Save $2.50 for Ben' }).click();
+  await expect(page.getByRole('button', { name: "Recount Ben's chips, now $2.50" })).toBeVisible();
+});
+
 test('results show who’s up and down, and the banker pays out', async ({ page }) => {
   await countEveryone(page);
   await next(page).click();

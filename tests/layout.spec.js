@@ -86,6 +86,25 @@ test.describe('on a small phone (320px wide)', () => {
     await page.getByRole('button', { name: 'Paid: mark Ben as unpaid' }).click();
     await fits('mark as unpaid sheet');
   });
+
+  test('chip names fit on one line beside the counters', async ({ page }) => {
+    const oneLine = async where => {
+      const wrapped = await page.evaluate(() => [...document.querySelectorAll('.crow strong')]
+        .filter(name => name.getBoundingClientRect().height > 1.5 * parseFloat(getComputedStyle(name).fontSize))
+        .map(name => name.textContent));
+      expect(wrapped, `chip names on two lines in the ${where}`).toEqual([]);
+    };
+    await page.goto('/');
+    await setUpGame(page);
+    await page.getByRole('button', { name: 'Start game' }).click();
+    await page.getByRole('button', { name: 'Add a rebuy' }).click();
+    await sheet(page).getByRole('radio', { name: 'Choose chips' }).click();
+    await oneLine('rebuy sheet');
+    await sheet(page).getByRole('button', { name: 'Close' }).click();
+    await page.getByRole('button', { name: 'Cash out' }).click();
+    await page.getByRole('button', { name: "Count Ana's chips" }).click();
+    await oneLine('count sheet');
+  });
 });
 
 test('the Add player button reads as an action: teal, and the same size as the name field', async ({ page }) => {

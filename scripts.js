@@ -8,7 +8,7 @@
    Every change goes through act(name, data), which runs ACTIONS[name], saves the games, and draws again.
    The HTML says which action an element runs:
      data-do="name"       tapping it runs that action, with the element's other data-* values (data-id and so on)
-     data-act="name"      typing in or changing the field runs that action, with { value }
+     data-act="name"      typing in or changing the field runs that action, with { value } and its other data-* values
      data-submit="name"   submitting the form runs that action
      data-bind="a.b"      typing copies the value into state.a.b without drawing again, so the cursor stays put;
        plus data-live     ...then draws again (the rebuy search filters as you type)
@@ -424,13 +424,15 @@ function undoLeaving(game, player) {
 }
 
 /**
- * One more (+1) or one less (-1) of a chip, never below 0.
+ * Changes how many of a chip there are, never below 0: one more or one less (delta, from the − and + buttons),
+ * or a typed number (value, from the field between them). Anything typed that isn't a digit is ignored.
  * @param {Mix} chips  Changed in place
- * @param {string} chipId
- * @param {number} delta  1 or -1
+ * @param {{chip: string, delta?: string, value?: string}} change  The chip's id, and either delta ('1' or '-1') or value
  */
-function stepChip(chips, chipId, delta) {
-  chips[chipId] = Math.max(0, (chips[chipId] || 0) + delta);
+function changeChipCount(chips, { chip, delta, value }) {
+  chips[chip] = value === undefined
+    ? Math.max(0, (chips[chip] || 0) + Number(delta))
+    : parseInt(value.replace(/\D/g, ''), 10) || 0;
 }
 
 /* ========== chip editor drafts ==========
@@ -886,10 +888,12 @@ function radioOption({ cls, group, value, checked, action, label }) {
 }
 
 /**
- * A chip with − and + buttons and its count, for counting chips (Count, Remove) and choosing them (Add a rebuy).
+ * A chip with its count between − and + buttons, for counting chips (Count, Remove) and choosing them (Add a rebuy).
+ * The count is a field too, for typing a number. A count of 0 shows as an empty field with a "0" placeholder, so
+ * typing replaces the 0 instead of adding to it ("05", or "50" if the cursor lands before it).
  * @param {Chip} chip
  * @param {number} count
- * @param {string} action  The action − and + run, with { chip: chip id, delta: '-1' or '1' }
+ * @param {string} action  − and + run it with { chip: chip id, delta: '-1' or '1' }, and typing with { chip, value }
  * @param {boolean} highlight  Outline the row when the count isn't 0
  * @returns {string} HTML
  */
@@ -898,7 +902,7 @@ function chipStepper(chip, count, action, highlight) {
     ${drawChip(chip)}<span class="grow"><strong>${chip.name} chips</strong><small>${money(chip.value)} each</small></span>
     <span class="step">
       <button data-do="${action}" data-chip="${chip.id}" data-delta="-1" aria-label="One less ${chip.name}">${icon('minus', 14)}</button>
-      <output aria-label="${chip.name} chips">${count}</output>
+      <input class="qty" id="qty-${chip.id}" value="${count || ''}" placeholder="0" inputmode="numeric" maxlength="3" autocomplete="off" data-act="${action}" data-chip="${chip.id}" aria-label="${chip.name} chips">
       <button data-do="${action}" data-chip="${chip.id}" data-delta="1" aria-label="One more ${chip.name}">${icon('plus', 14)}</button>
     </span></li>`;
 }
@@ -911,7 +915,7 @@ function chipStepper(chip, count, action, highlight) {
  * @returns {string} HTML
  */
 function countingBody(game, player, chips) {
-  return `<ul class="list">${each(game.chips, chip => chipStepper(chip, chips[chip.id] || 0, 'stepCountChip', false))}</ul>
+  return `<ul class="list">${each(game.chips, chip => chipStepper(chip, chips[chip.id] || 0, 'changeCountChip', false))}</ul>
   <div class="split"><div><p>${player.name}'s total</p><p class="sub">${chipCountText(chips)}</p></div><output class="big">${money(worth(game, chips))}</output></div>`;
 }
 
@@ -998,7 +1002,7 @@ const SHEETS = {
 
     const chips = rebuy.mode === 'standard'
       ? `<div class="panel"><p class="sub">One ${moneyShort(game.buyIn)} buy-in</p>${chipTokens(game, game.mix)}</div>`
-      : `<ul class="list">${each(game.chips, chip => chipStepper(chip, rebuy.chips[chip.id] || 0, 'stepRebuyChip', true))}</ul>
+      : `<ul class="list">${each(game.chips, chip => chipStepper(chip, rebuy.chips[chip.id] || 0, 'changeRebuyChip', true))}</ul>
          <p class="split total"><span class="muted">${chipCountText(rebuy.chips)}</span><output>Total ${money(worth(game, rebuy.chips))}</output></p>`;
 
     const button = player && amount > 0
@@ -1270,9 +1274,9 @@ const ACTIONS = {
     state.rebuy.mode = value;
   },
 
-  /** @param {{chip: string, delta: string}} data */
-  stepRebuyChip({ chip, delta }) {
-    stepChip(state.rebuy.chips, chip, +delta);
+  /** − or + on a chip, or typing its count. @param {{chip: string, delta?: string, value?: string}} data */
+  changeRebuyChip(data) {
+    changeChipCount(state.rebuy.chips, data);
   },
 
   addRebuy(data, game) {
@@ -1373,9 +1377,9 @@ const ACTIONS = {
     state.sheet = 'count';
   },
 
-  /** @param {{chip: string, delta: string}} data */
-  stepCountChip({ chip, delta }) {
-    stepChip(state.counting.chips, chip, +delta);
+  /** − or + on a chip, or typing its count. @param {{chip: string, delta?: string, value?: string}} data */
+  changeCountChip(data) {
+    changeChipCount(state.counting.chips, data);
   },
 
   saveCount(data, game) {
@@ -1490,7 +1494,7 @@ app.addEventListener('submit', event => {
   act(event.target.dataset.submit);
 });
 
-// Typing and picking: data-act runs an action with the value; data-bind copies the value into state.
+// Typing and picking: data-act runs an action with the value (and the field's data-*); data-bind copies the value into state.
 app.addEventListener('input', event => {
   const field = event.target;
   if (field.id === 'g-player' && state.nameError) {   // typing clears "Enter a name" right away, without a redraw
@@ -1498,11 +1502,21 @@ app.addEventListener('input', event => {
     document.getElementById('g-player-err').textContent = '';
     field.removeAttribute('aria-invalid');
   }
-  if (field.dataset.act) return act(field.dataset.act, { value: field.value });
+  if (field.dataset.act) return act(field.dataset.act, { ...field.dataset, value: field.value });
   if (!field.dataset.bind) return;
   setPath(state, field.dataset.bind, field.value);
   if ('live' in field.dataset) render();
   else if ('sum' in field.dataset) document.getElementById('mix-sum').innerHTML = mixCheck(state.draft);   // no redraw, so typing isn't interrupted
+});
+
+// Tapping a chip count selects it, so typing replaces the number instead of adding digits wherever the tap landed.
+// On the tap, not on focus: render() focuses the field again after every keystroke, and that mustn't select.
+// A tap on a field that already has focus just moves the cursor, as usual.
+let tappedFocusedField = false;
+app.addEventListener('pointerdown', event => { tappedFocusedField = event.target === document.activeElement; });
+app.addEventListener('click', event => {
+  const field = event.target;
+  if (field.classList.contains('qty') && !tappedFocusedField) field.setSelectionRange(0, field.value.length);
 });
 
 // Keys. On the whole page, not just #app: after a tap redraws the screen, focus falls back to <body>, and Escape still has to work.

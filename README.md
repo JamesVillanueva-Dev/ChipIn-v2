@@ -34,7 +34,7 @@ The HTML says which action an element runs:
 | Attribute | What it does |
 | --- | --- |
 | `data-do="openPlayer" data-id="p2"` | Tapping it runs `ACTIONS.openPlayer({ id: 'p2' })`. |
-| `data-act="pickBuyIn"` | Changing the field runs the action with `{ value }`. |
+| `data-act="pickBuyIn"` | Changing the field runs the action with `{ value }`, plus the field's other `data-*` values. |
 | `data-submit="addPlayer"` | Submitting the form runs the action. |
 | `data-bind="draft.name"` | Typing copies the value into `state.draft.name` without drawing again, so the cursor stays put. |
 

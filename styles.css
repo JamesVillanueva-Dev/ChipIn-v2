@@ -254,7 +254,9 @@ progress::-moz-progress-bar { background: var(--fill, var(--fg)); border-radius:
 .crow.on { box-shadow: inset 0 0 0 1.5px var(--fg); }   /* has some chips */
 .step { display: flex; align-items: center; gap: 10px; }
 .step button { width: 32px; height: 32px; border-radius: 50%; background: var(--surf); display: grid; place-items: center; }
-.step output { width: 28px; text-align: center; font-weight: 600; font-size: 18px; font-variant-numeric: tabular-nums; }
+/* The count, which can also be typed in. .qty outranks the input rules in sections 13 and 16 (padding, font size). */
+.step .qty { width: 44px; height: 32px; padding: 0; text-align: center; font-weight: 600; font-size: 18px; font-variant-numeric: tabular-nums; }
+.step .qty::placeholder { color: var(--fg); opacity: 1; }   /* a 0 is shown as the placeholder: same look as any count */
 .split.total { font-size: 14px; }
 .split.total output { font-weight: 600; }
 .panel { background: var(--deep); border-radius: var(--r-md); padding: 12px 14px; }
@@ -366,13 +368,15 @@ input[type="color"]::-moz-color-swatch { border: 1px solid var(--field); border-
 
 /* ========== 17. Very narrow phones (iPhone SE 1st gen and similar) ========== */
 
-/* Stack side-by-side buttons, and tighten the chip editor so chip names aren't cut off */
+/* Stack side-by-side buttons, and tighten the chip editor and chip counters so chip names aren't cut off or wrapped */
 @media (max-width: 359px) {
   .two { grid-template-columns: 1fr; }
   .chiptable { --gap: 6px; }
   .chiptable .c-value { width: 56px; }
   .chiptable .c-mix { width: 54px; }
   .editrow input:not([type="color"]) { padding-inline: 6px; }
+  .step { gap: 6px; }
+  .step .qty { width: 36px; font-size: 16px; }   /* still fits 999; the − and + keep their size, for tapping */
   .cols th:nth-child(3), .cols th:nth-child(4) { padding-right: 7px; }
   .cols th:nth-child(4) { padding-right: 0; }   /* "Per buy-in" only fits flush right here */
 }
