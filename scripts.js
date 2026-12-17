@@ -340,6 +340,15 @@ const potTotal = game => game.players.reduce((sum, player) => sum + paidIn(game,
 const countedTotal = game => game.players.reduce((sum, player) => sum + (game.counts[player.id] ? worth(game, game.counts[player.id]) : 0), 0);
 
 /**
+ * The money the banker has on them: everything paid in, less what they've already paid players who left.
+ * @param {Game} game
+ * @returns {number} In cents
+ */
+const bankerHolds = game => potTotal(game) - game.players
+  .filter(player => player.left && game.paid[player.id])
+  .reduce((sum, player) => sum + worth(game, game.counts[player.id]), 0);
+
+/**
  * @param {Game} game
  * @param {string} id
  * @returns {Player}
@@ -964,7 +973,7 @@ const SHEETS = {
   chipValues() {
     const game = currentGame();
     const values = each(game.chips, chip => `<div class="crow"><dt class="grow">${drawChip(chip)}<strong>${chip.name} chip</strong></dt><dd class="amt">${money(chip.value)}</dd></div>`);
-    return sheetHead('Chip values', `${bankerOf(game).name} set these for this game`) +
+    return sheetHead('Chip values', 'What the chips are worth in this game') +
       `<dl class="list values">${values}</dl>
       <div class="panel"><p class="sub">A ${moneyShort(game.buyIn)} buy-in gets you</p>${chipTokens(game, game.mix)}</div>
       <button class="secondary" data-do="editChipValues">Edit values</button>`;
@@ -1011,7 +1020,7 @@ const SHEETS = {
     return sheetHead('Add a rebuy', "Who's buying back in?") + picker + modeSwitch + chips + button;
   },
 
-  /** A player's details: what they put in, and what can be done with them (rebuy, remove, pay, bring back). */
+  /** A player's details: what they put in, and what can be done with them (rebuy, make banker, remove, pay, bring back). */
   player() {
     const game = currentGame(), player = findPlayer(game, state.playerId);
     const out = player.left ? worth(game, game.counts[player.id]) : 0;
@@ -1030,8 +1039,9 @@ const SHEETS = {
         `<button class="secondary" data-do="rejoin" data-id="${player.id}">Put ${player.name} back in the game</button>`;
     } else {
       actions = `<button class="primary" data-do="openRebuy" data-id="${player.id}">Add a rebuy for ${player.name}</button>` +
-        (player.id === game.banker ? '<p class="hint">The banker holds the money, so they stay in until the end.</p>'
-          : `<button class="secondary" data-do="openRemove" data-id="${player.id}">Remove ${player.name} from the game</button>`);
+        (player.id === game.banker ? '<p class="hint">The banker holds the money, so they stay in until the end. To leave early, make someone else the banker first.</p>'
+          : `<button class="secondary" data-do="makeBanker" data-id="${player.id}">Make ${player.name} the banker</button>
+             <button class="secondary" data-do="openRemove" data-id="${player.id}">Remove ${player.name} from the game</button>`);
     }
     return sheetHead(player.name, sub) +
       `<dl class="details">${ledger}<div class="total"><dt>Total in</dt><dd class="amt">${money(paidIn(game, player.id))}</dd></div>${cashedOut}</dl>` +
@@ -1087,7 +1097,7 @@ const SHEETS = {
       `<ol class="steps">
         <li><strong>Buy in.</strong> Everyone pays the banker the same amount and gets the same chips.</li>
         <li><strong>Rebuy if you run out.</strong> Log it here so the pot stays right.</li>
-        <li><strong>Leaving early?</strong> Tap your name and remove yourself. Count your chips and the banker pays you right away.</li>
+        <li><strong>Leaving early?</strong> Tap your name and remove yourself. Count your chips and the banker pays you right away. If the banker has to go, tap another player to make them the banker first.</li>
         <li><strong>Count by color.</strong> At the end, put in how many of each chip you've got. ChipIn does the math.</li>
         <li><strong>Banker pays out.</strong> Everyone gets what their chips are worth. "Up" or "Down" is how you did vs. what you put in. Marked someone paid by mistake? Tap Paid to undo it.</li>
       </ol>
@@ -1339,6 +1349,20 @@ const ACTIONS = {
     toast(`${player.name} left with ${money(value)}`, () => undoLeaving(game, player));
     if (value) openPaySheet(player);   // they're leaving, so pay them now
     else state.sheet = null;
+  },
+
+  /**
+   * Hands the bank to another player still in the game, say because the banker has to leave. The old banker gives
+   * them the money they're holding, which the message says. Undo gives it back.
+   * @param {{id: string}} data
+   */
+  makeBanker({ id }, game) {
+    const player = findPlayer(game, id), before = bankerOf(game), held = bankerHolds(game);
+    if (player.left || player === before) return;
+    game.banker = player.id;
+    state.sheet = null;
+    const handOver = held > 0 ? `. ${before.name} hands over ${money(held)}` : '';
+    toast(`${player.name} is the banker now${handOver}`, () => { game.banker = before.id; });
   },
 
   /** Puts a player who left (and hasn't been paid) back in the game. @param {{id: string}} data */

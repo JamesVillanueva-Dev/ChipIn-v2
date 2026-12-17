@@ -1,5 +1,5 @@
 // The live game: the pot, rebuys, adding players, chip values, and players leaving mid-game.
-import { test, expect, startGame, pot, sheet, toast, addChips, openPlayer } from './fixtures.js';
+import { test, expect, startGame, pot, sheet, toast, addChips, count, openPlayer } from './fixtures.js';
 
 const playersSection = page => page.locator('section[aria-labelledby="players-h"]');
 const leftSection = page => page.locator('section[aria-labelledby="gone-h"]');
@@ -104,7 +104,7 @@ test.describe('adding a player mid-game', () => {
 
 test('chip values can be changed for this game only', async ({ page }) => {
   await page.getByRole('button', { name: 'Chip values' }).click();
-  await expect(sheet(page)).toContainText('Ana set these for this game');
+  await expect(sheet(page)).toContainText('What the chips are worth in this game');
   await expect(sheet(page).locator('.crow')).toHaveText(['White chip$0.10', 'Red chip$0.25', 'Green chip$1.00', 'Black chip$5.00']);
 
   await sheet(page).getByRole('button', { name: 'Edit values' }).click();
@@ -157,7 +157,7 @@ test.describe('leaving mid-game', () => {
   test('the banker can’t leave', async ({ page }) => {
     await openPlayer(page, 'Ana');
     await expect(sheet(page).getByRole('button', { name: /^Remove/ })).toHaveCount(0);
-    await expect(sheet(page)).toContainText('The banker holds the money, so they stay in until the end.');
+    await expect(sheet(page)).toContainText('The banker holds the money, so they stay in until the end. To leave early, make someone else the banker first.');
   });
 
   test('they can come back if they haven’t been paid yet', async ({ page }) => {
@@ -212,5 +212,65 @@ test.describe('leaving mid-game', () => {
     await remove(page, 'Cy', {});
     await expect(playersSection(page).getByRole('heading')).toHaveText('1 player');
     await expect(leftSection(page).getByRole('heading')).toHaveText('2 left the game');
+  });
+});
+
+test.describe('changing the banker', () => {
+  const meta = page => page.locator('.meta');
+
+  test('another player can take over, and then the old banker can leave', async ({ page }) => {
+    await openPlayer(page, 'Ben');
+    await sheet(page).getByRole('button', { name: 'Make Ben the banker' }).click();
+    await expect(sheet(page)).toBeHidden();
+    await expect(toast(page)).toContainText('Ben is the banker now. Ana hands over $30.00');
+    await expect(meta(page)).toContainText('Ben is the banker');
+    await expect(row(page, 'Ben')).toContainText('Banker');
+    await expect(row(page, 'Ana')).not.toContainText('Banker');
+
+    await page.reload();   // saved
+    await expect(meta(page)).toContainText('Ben is the banker');
+    await openPlayer(page, 'Ben');
+    await expect(sheet(page).getByRole('button', { name: /^Remove|^Make/ })).toHaveCount(0);
+    await sheet(page).getByRole('button', { name: 'Close' }).click();
+    await openPlayer(page, 'Ana');
+    await expect(sheet(page).getByRole('button', { name: 'Make Ana the banker' })).toBeVisible();
+    await sheet(page).getByRole('button', { name: 'Remove Ana from the game' }).click();
+    await expect(sheet(page).getByRole('heading', { name: 'Remove Ana' })).toBeVisible();
+  });
+
+  test('the old banker hands over only what they still hold, and it can be undone', async ({ page }) => {
+    await openPlayer(page, 'Ben');   // Ben leaves and Ana pays him $10 of the $30
+    await sheet(page).getByRole('button', { name: 'Remove Ben from the game' }).click();
+    await addChips(page, { Black: 2 });
+    await sheet(page).getByRole('button', { name: 'Remove Ben and pay out $10.00' }).click();
+    await sheet(page).getByRole('button', { name: 'Mark as paid' }).click();
+
+    await openPlayer(page, 'Cy');
+    await sheet(page).getByRole('button', { name: 'Make Cy the banker' }).click();
+    await expect(toast(page)).toContainText('Cy is the banker now. Ana hands over $20.00');
+    await undo(page).click();
+    await expect(meta(page)).toContainText('Ana is the banker');
+    await expect(row(page, 'Ana')).toContainText('Banker');
+  });
+
+  test('someone who left can’t be the banker', async ({ page }) => {
+    await openPlayer(page, 'Cy');
+    await sheet(page).getByRole('button', { name: 'Remove Cy from the game' }).click();
+    await sheet(page).getByRole('button', { name: 'Remove Cy, nothing owed' }).click();
+    await openPlayer(page, 'Cy');
+    await expect(sheet(page).getByRole('button', { name: /banker/ })).toHaveCount(0);
+  });
+
+  test('the new banker pays out at the end', async ({ page }) => {
+    await openPlayer(page, 'Ben');
+    await sheet(page).getByRole('button', { name: 'Make Ben the banker' }).click();
+    await page.getByRole('button', { name: 'Cash out' }).click();
+    await count(page, 'Ana', { Black: 2 });
+    await count(page, 'Ben', { Black: 3 });
+    await count(page, 'Cy', { Black: 1 });
+    await page.getByRole('button', { name: 'See results' }).click();
+    await expect(page.getByRole('heading', { name: 'Ben pays out' })).toBeVisible();
+    await expect(page.locator('.screen')).toContainText('Ben (you) keeps');
+    await expect(page.locator('.screen li.row', { hasText: 'Ana' }).getByRole('button', { name: 'Pay' })).toBeVisible();
   });
 });

@@ -10,7 +10,7 @@ The page is built with JavaScript, so its HTML alone shows almost nothing. This 
 
 1. Set up: name the game, pick the buy-in ($5, $10, $20, or any amount), add the players, and choose the banker.
 2. Choose the chips: set each color's value and how many a buy-in gets. It starts with White $0.10, Red $0.25, Green $1 and Black $5. You can rename them, change their colors and values, and add or remove chips.
-3. Play: the app shows the pot. Log rebuys, add players who arrive late, and remove players who leave early (they count their chips and get paid out right away).
+3. Play: the app shows the pot. Log rebuys, add players who arrive late, and remove players who leave early (they count their chips and get paid out right away). If the banker has to leave, someone else can take over as banker.
 4. Cash out: count each player's chips by color. The app adds them up, checks the total against the pot, and says how much is short or over.
 5. Pay out: the app shows what each player is owed and whether they're up or down. The banker marks each player as paid, and can undo it.
 
